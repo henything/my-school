@@ -17,7 +17,7 @@ vi.mock("@/server/audit/audit-service", () => ({ writeAuditLog: vi.fn() }));
 import { startTrialSigning } from "./trial-signing-service";
 
 const user: CurrentUser = { id: "admin", schoolId: "school", role: "ADMIN", login: "admin", displayName: "Администратор" };
-const journey = { mode: "PRODUCTION", scheduleChosenAt: new Date("2026-10-29"), attendanceWeekday: 4, reserveExpiresAt: new Date("2050-01-01"), childBirthDate: new Date("2021-05-19") };
+const journey = { mode: "PRODUCTION", invoiceId: "invoice", scheduleChosenAt: new Date("2026-10-29"), attendanceWeekday: 4, reserveExpiresAt: new Date("2050-01-01"), childBirthDate: new Date("2021-05-19") };
 
 beforeEach(() => {
   vi.stubEnv("FDOC_ENVIRONMENT", "PRODUCTION");

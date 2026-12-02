@@ -1,7 +1,7 @@
 import { BenefitBreakdown } from "@/components/benefit-breakdown";
 import { QrCode } from "lucide-react";
 import { StatusBadge } from "@/components/badges";
-import { formatDate } from "@/lib/date-format";
+import { formatDate, formatDateTime } from "@/lib/date-format";
 import { requireRole } from "@/server/auth/current-user";
 import { listParentInvoices } from "@/server/parents/parent-portal-service";
 import { hasYooKassaSecretKey, hasYooKassaShopId } from "@/server/payments/yookassa";
@@ -49,19 +49,23 @@ export default async function ParentPaymentsPage() {
             <tbody>
               {invoices.map((invoice) => (
                 <tr key={invoice.id}>
-                  <td className="font-semibold">{invoice.number}</td>
+                  <td className="font-semibold">{invoice.number}
+                    {invoice.periodStart && invoice.periodEnd ? <span className="block text-xs font-normal text-[var(--muted)]">{formatDate(invoice.periodStart)} – {formatDate(invoice.periodEnd)}</span> : null}
+                  </td>
                   <td>{invoice.child.fullName}</td>
                   <td>{formatKopeks(invoice.amountKopeks)}<BenefitBreakdown invoice={invoice} /></td>
                   <td className="font-bold">{formatKopeks(invoice.remainingAmountKopeks)}</td>
-                  <td>{formatDate(invoice.dueDate)}</td>
+                  <td>{invoice.awaitingTrialSignature ? "После подписания" : invoice.paymentDeadlineAt ? formatDateTime(invoice.paymentDeadlineAt) + " МСК" : formatDate(invoice.dueDate)}</td>
                   <td>
-                    <StatusBadge status={invoice.status} />
+                    {invoice.awaitingTrialSignature && invoice.status !== "CANCELLED" ? "Ждёт подписания" : <StatusBadge status={invoice.status} />}
                   </td>
                   <td>
                     {invoice.status === "PAID" ? (
                       <span className="font-semibold text-[var(--success)]">Оплачен</span>
                     ) : invoice.status === "CANCELLED" ? (
                       <span className="font-semibold text-[var(--muted)]">Отменён</span>
+                    ) : invoice.awaitingTrialSignature ? (
+                      <span className="text-[var(--muted)]">Подпишите документы</span>
                     ) : onlinePaymentsReady ? (
                       <PayButton invoiceId={invoice.id} expectedAmountKopeks={invoice.remainingAmountKopeks} />
                     ) : (

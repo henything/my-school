@@ -38,7 +38,8 @@ const trialInclude = {
   coach: { select: { id: true, userId: true, user: { select: { displayName: true, login: true } } } },
   convertedChild: { select: { id: true, fullName: true, status: true } },
   signingPackage: { select: { status: true, method: true, contractStatus: true, consentStatus: true, errorMessage: true, sentAt: true, checkedAt: true } },
-  testJourney: { select: { mode: true, processingError: true, reserveExpiresAt: true, paymentDueAt: true, invoiceId: true, paidAt: true } },
+  enrollmentInvite: { select: { claimedAt: true } },
+  testJourney: { select: { billingConfirmedAt: true, firstPaidLessonDate: true, attendanceWeekday: true, mode: true, processingError: true, reserveExpiresAt: true, paymentDueAt: true, invoiceId: true, paidAt: true } },
   createdBy: { select: { id: true, displayName: true, login: true, role: true } }
 } as const;
 
@@ -75,7 +76,11 @@ export function serializeTrial(trial: TrialRecord) {
       sentAt: trial.signingPackage.sentAt?.toISOString() ?? null,
       checkedAt: trial.signingPackage.checkedAt?.toISOString() ?? null
     } : null,
+    enrollmentInvite: trial.enrollmentInvite ? { claimed: Boolean(trial.enrollmentInvite.claimedAt) } : null,
     journey: trial.testJourney ? {
+      billingConfirmed: Boolean(trial.testJourney.billingConfirmedAt),
+      firstPaidDate: trial.testJourney.firstPaidLessonDate ? dateToKey(trial.testJourney.firstPaidLessonDate) : null,
+      attendanceWeekday: trial.testJourney.attendanceWeekday,
       mode: trial.testJourney.mode,
       processingError: trial.testJourney.processingError,
       reserveExpiresAt: trial.testJourney.reserveExpiresAt?.toISOString() ?? null,
@@ -302,10 +307,10 @@ export async function updateTrialStatus(currentUser: CurrentUser, trialId: strin
   });
 }
 
-export async function convertTrial(currentUser: CurrentUser, trialId: string, input: ConvertTrialInput, options?: { initialChildStatus?: "ACTIVE" | "PAUSED" }) {
+export async function convertTrial(currentUser: CurrentUser, trialId: string, input: ConvertTrialInput, options?: { initialChildStatus?: "ACTIVE" | "PAUSED"; confirmedEnrollment?: boolean; tx?: Prisma.TransactionClient }) {
   assertAdmin(currentUser);
 
-  return getPrisma().$transaction(async (tx) => {
+  const convert = async (tx: Prisma.TransactionClient) => {
     // Serialize a manual conversion racing with the test journey's status poll.
     await tx.$queryRaw`SELECT "id" FROM "trial_participants" WHERE "id" = ${trialId}::uuid FOR UPDATE`;
     const existing = await tx.trialParticipant.findFirstOrThrow({
@@ -314,13 +319,13 @@ export async function convertTrial(currentUser: CurrentUser, trialId: string, in
     });
 
     const testJourney = await tx.trialTestJourney.findUnique({ where: { trialId } });
-    if (testJourney) {
+    if (testJourney && !options?.confirmedEnrollment) {
       if (existing.signingPackage?.status !== "SIGNED") throw new Error("Для заявки сначала подпишите оба документа.");
       if (options?.initialChildStatus !== "PAUSED") throw new Error("Заявка активируется только после подтверждения оплаты.");
     }
 
     const enrollmentInvite = await tx.trialEnrollmentInvite.findUnique({ where: { trialId } });
-    if (enrollmentInvite && !enrollmentInvite.claimedAt) throw new Error("Сначала родитель должен заполнить анкету по персональной ссылке.");
+    if (enrollmentInvite && !enrollmentInvite.claimedAt && !options?.confirmedEnrollment) throw new Error("Сначала родитель должен заполнить анкету по персональной ссылке.");
     assertTrialCanBeConverted(existing.status);
     if (existing.trialAttended === null) throw new Error("Сначала отметьте, был ли ребёнок на пробном занятии.");
 
@@ -379,7 +384,7 @@ export async function convertTrial(currentUser: CurrentUser, trialId: string, in
 
     const child = existingChild ? await tx.child.update({
       where: { id: existingChild.id },
-      data: { parentId: existingChild.parentId ?? parent?.id ?? null, currentGroupId, status: earlyTrialChild ? "PAUSED" : undefined }
+      data: { parentId: existingChild.parentId ?? parent?.id ?? null, currentGroupId, status: earlyTrialChild ? options?.initialChildStatus ?? "PAUSED" : undefined }
     }) : await tx.child.create({ data: {
       schoolId: currentUser.schoolId, parentId: parent?.id ?? null, currentGroupId,
       fullName: childFullName, status: options?.initialChildStatus ?? "ACTIVE", coachComment: existing.comment,
@@ -434,7 +439,7 @@ export async function convertTrial(currentUser: CurrentUser, trialId: string, in
       });
     }
 
-    await ensureEnrollmentSubscriptions(tx, currentUser, child.id, startDate);
+    await ensureEnrollmentSubscriptions(tx, currentUser, child.id, startDate, options?.confirmedEnrollment);
 
     await writeAuditLog(
       {
@@ -450,7 +455,8 @@ export async function convertTrial(currentUser: CurrentUser, trialId: string, in
     );
 
     return { trial: serializeTrial(updated), childId: child.id, parentId: parent?.id ?? null };
-  });
+  };
+  return options?.tx ? convert(options.tx) : getPrisma().$transaction(convert);
 }
 
 async function ensureTrialProcessingTask(tx: Prisma.TransactionClient, currentUser: CurrentUser, trial: TrialRecord) {

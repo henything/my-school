@@ -159,7 +159,7 @@ function AdmissionCheckForm() {
         "POST",
         {}
       );
-      setMessage(`Проверено: ${payload.result.checkedCount}. Недопуск: ${payload.result.updatedCount}. Задач: ${payload.result.createdTaskCount}.`);
+      setMessage(`Проверено ${payload.result.checkedCount}, восстановлен допуск ${payload.result.updatedCount}.`);
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось выполнить проверку.");
@@ -175,7 +175,7 @@ function AdmissionCheckForm() {
           <ShieldAlert aria-hidden="true" size={18} />
         </span>
         <div className="min-w-0">
-          <h2 className="font-bold">Проверка недопуска</h2>
+          <h2 className="font-bold">Прежние ограничения из-за оплаты</h2>
           {message ? <p className="mt-1 text-sm font-semibold text-[var(--muted)]">{message}</p> : null}
         </div>
       </div>

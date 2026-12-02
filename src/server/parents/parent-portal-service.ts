@@ -364,6 +364,8 @@ function serializeInvoiceSummary(invoice: {
   discountCategory?: string | null;
   paidAmountKopeks: number;
   dueDate: Date;
+  awaitingTrialSignature?: boolean;
+  paymentDeadlineAt?: Date | null;
 }) {
   return {
     id: invoice.id,
@@ -377,7 +379,9 @@ function serializeInvoiceSummary(invoice: {
     discountCategory: invoice.discountCategory ?? null,
     paidAmountKopeks: invoice.paidAmountKopeks,
     remainingAmountKopeks: invoice.amountKopeks - invoice.paidAmountKopeks,
-    dueDate: dateToKey(invoice.dueDate)
+    dueDate: dateToKey(invoice.dueDate),
+    awaitingTrialSignature: invoice.awaitingTrialSignature ?? false,
+    paymentDeadlineAt: invoice.paymentDeadlineAt?.toISOString() ?? null
   };
 }
 
@@ -393,6 +397,10 @@ function serializeInvoice(invoice: {
   discountCategory?: string | null;
   paidAmountKopeks: number;
   dueDate: Date;
+  periodStart: Date | null;
+  periodEnd: Date | null;
+  awaitingTrialSignature: boolean;
+  paymentDeadlineAt: Date | null;
   issuedAt: Date;
   paidAt: Date | null;
   child: { id: string; fullName: string };
@@ -408,6 +416,8 @@ function serializeInvoice(invoice: {
 }) {
   return {
     ...serializeInvoiceSummary(invoice),
+    periodStart: invoice.periodStart ? dateToKey(invoice.periodStart) : null,
+    periodEnd: invoice.periodEnd ? dateToKey(invoice.periodEnd) : null,
     issuedAt: invoice.issuedAt.toISOString(),
     paidAt: invoice.paidAt?.toISOString() ?? null,
     child: invoice.child,

@@ -1086,6 +1086,8 @@ model Invoice {
   periodStart      DateTime?     @map("period_start") @db.Date
   periodEnd        DateTime?     @map("period_end") @db.Date
   dueDate          DateTime      @map("due_date") @db.Date
+  awaitingTrialSignature Boolean @default(false) @map("awaiting_trial_signature")
+  paymentDeadlineAt DateTime? @map("payment_deadline_at")
   issuedAt         DateTime      @default(now()) @map("issued_at")
   paidAt           DateTime?     @map("paid_at")
   cancelledAt      DateTime?     @map("cancelled_at")
@@ -1334,9 +1336,10 @@ model TrialTestJourney {
   mode           String   @default("TEST")
   invoiceId      String?  @unique @map("invoice_id") @db.Uuid
   processingError String? @map("processing_error")
-  childBirthDate DateTime @map("child_birth_date") @db.Date
+  childBirthDate DateTime? @map("child_birth_date") @db.Date
   attendanceWeekday Int? @map("attendance_weekday")
   scheduleChosenAt DateTime? @map("schedule_chosen_at")
+  billingConfirmedAt DateTime? @map("billing_confirmed_at")
   reserveExpiresAt DateTime? @map("reserve_expires_at")
   paymentDueAt DateTime? @map("payment_due_at")
   firstPaidLessonDate DateTime? @map("first_paid_lesson_date") @db.Date

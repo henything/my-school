@@ -22,6 +22,8 @@ type Trial = {
   trialAttended: boolean | null;
   signingPackage: { status: string; contractStatus: string | null; consentStatus: string | null; errorMessage: string | null } | null;
   comment: string | null;
+  enrollmentInvite?: { claimed: boolean } | null;
+  journey?: { billingConfirmed: boolean; firstPaidDate: string | null } | null;
   convertedChild: { id: string; fullName: string; status: string } | null;
 };
 
@@ -300,7 +302,9 @@ function TrialCard({ trial, signingEnabled }: { trial: Trial; signingEnabled: bo
         {message ? <span className="text-xs font-semibold text-[var(--muted)]">{message}</span> : null}
       </div>
       {trial.status === "WANTS_TO_CONTINUE" && !trial.convertedChild && !trial.signingPackage ? <TrialEnrollmentLink trialId={trial.id} /> : null}
-      {signingEnabled && trial.convertedChild?.status !== "TRIAL" ? <TrialSigningControls trialId={trial.id} attended={trial.trialAttended === true} signing={trial.signingPackage} /> : null}
+      {trial.journey?.billingConfirmed && trial.enrollmentInvite && !trial.enrollmentInvite.claimed && trial.convertedChild?.status === "ACTIVE"
+        ? <TrialEnrollmentLink trialId={trial.id} preparedDate={trial.journey.firstPaidDate} /> : null}
+      {signingEnabled && (!trial.enrollmentInvite || trial.enrollmentInvite.claimed) && trial.convertedChild?.status !== "TRIAL" ? <TrialSigningControls trialId={trial.id} attended={trial.trialAttended === true} signing={trial.signingPackage} /> : null}
     </form>
   );
 }

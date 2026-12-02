@@ -43,6 +43,8 @@ type Invoice = {
   amountKopeks: number;
   paidAmountKopeks: number;
   dueDate: string;
+  awaitingTrialSignature?: boolean;
+  paymentDeadlineAt?: string | null;
   status: string;
 };
 
@@ -336,9 +338,9 @@ export function BillingTables({ childRows, subscriptions, invoices, payments, tr
                 </td>
                 <td className="font-semibold">{formatKopeks(invoice.amountKopeks)}<BenefitBreakdown invoice={invoice} /></td>
                 <td>{formatKopeks(invoice.paidAmountKopeks)}</td>
-                <td>{formatDate(invoice.dueDate)}</td>
+                <td>{invoice.awaitingTrialSignature ? "После подписания" : invoice.paymentDeadlineAt ? formatDateTime(invoice.paymentDeadlineAt) + " МСК" : formatDate(invoice.dueDate)}</td>
                 <td>
-                  <PaymentBadge status={invoice.status} />
+                  {invoice.awaitingTrialSignature && invoice.status !== "CANCELLED" ? "Ждёт подписания" : <PaymentBadge status={invoice.status} />}
                 </td>
               </tr>
             ))}

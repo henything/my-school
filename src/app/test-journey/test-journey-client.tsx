@@ -3,13 +3,15 @@ import { BenefitSelection } from "@/components/benefit-selection";
 import { BenefitBreakdown } from "@/components/benefit-breakdown";
 import { benefitLabel, benefitStatusLabels, type BenefitCategory } from "@/lib/benefits";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
+import { EnrollmentStartFields } from "@/components/enrollment-start-fields";
+import type { EnrollmentStartSelection } from "@/lib/enrollment-start-date";
 import { Button } from "@/components/ui/button";
 
 type Group = { id: string; name: string; branch: string; address: string; schedule: { weekday: number; startTime: string; endTime: string }[]; lessons: { id: string; date: string; time: string }[] };
 type Parent = { benefitCategory?: BenefitCategory | null; benefitStatus?: string; benefitEvidenceId?: string | null; fullName: string | null; phone: string | null; vkProfileUrl: string | null };
-type AfterTrialInvitation = { token: string; childName: string; trialDate: string; trialTime: string; group: string; branch: string; address: string; expiresAt: string };
+type AfterTrialInvitation = { token: string; childName: string; trialDate: string; trialTime: string; group: string; branch: string; address: string; expiresAt: string; firstPaidDate: string | null; weekday: number | null; amountKopeks: number | null };
 type Journey = {
   trialId: string;
   trialDate: string;
@@ -22,11 +24,12 @@ type Journey = {
   childStatus: string | null;
   attendanceWeekday: number | null;
   scheduleChosen: boolean;
-  weekdays: number[];
+  paidStartOptions: string[] | null;
+  staffEnrollment: boolean;
   reserveExpiresAt: string | null;
   paymentDueAt: string | null;
   firstPaidLessonDate: string | null;
-  invoice: { id: string; number: string; amountKopeks: number; paidAmountKopeks: number; status: string; dueDate: string; paidDates: string[]; discountPercent?: number; discountCategory?: string | null; discountAmountKopeks?: number; amountBeforeDiscountKopeks?: number | null } | null;
+  invoice: { id: string; number: string; amountKopeks: number; paidAmountKopeks: number; status: string; awaitingTrialSignature: boolean; dueDate: string; paidDates: string[]; discountPercent?: number; discountCategory?: string | null; discountAmountKopeks?: number; amountBeforeDiscountKopeks?: number | null } | null;
 };
 
 const weekdayLabels = ["", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
@@ -50,8 +53,13 @@ function dateLabel(date: string) {
   return new Date(`${date}T12:00:00Z`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", weekday: "long", timeZone: "UTC" });
 }
 
+const subscribeToHydration = () => () => {};
+const isBrowserReady = () => true;
+const isServerReady = () => false;
+
 export function TestJourneyClient({ groups, token, parent, staffSession, mode = "TEST", invitation }: { groups: Group[]; token: string; parent: Parent | null; staffSession: boolean; mode?: "TEST" | "PRODUCTION"; invitation?: AfterTrialInvitation }) {
   const router = useRouter();
+  const ready = useSyncExternalStore(subscribeToHydration, isBrowserReady, isServerReady);
   const apiBase = mode === "TEST" ? "/api/test-journey" : "/api/join";
   const pageBase = mode === "TEST" ? "/test-journey" : "/join";
   const [journey, setJourney] = useState<Journey | null>(null);
@@ -73,7 +81,6 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [selectedLessonId, setSelectedLessonId] = useState("");
   const [createdToken, setCreatedToken] = useState("");
-  const [chosenWeekday, setChosenWeekday] = useState(0);
   const continuing = journey?.trialStatus === "WANTS_TO_CONTINUE" || journey?.trialStatus === "CONVERTED_TO_ACTIVE";
   const selectedGroup = groups.find((group) => group.id === selectedGroupId);
   const selectedLesson = selectedGroup?.lessons.find((lesson) => lesson.id === selectedLessonId);
@@ -147,12 +154,12 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
     finally { setBusy(false); }
   }
 
-  async function action(name: "refresh" | "choose-schedule" | "start-signing" | "simulate-payment") {
+  async function action(name: "refresh" | "confirm-enrollment" | "start-signing" | "simulate-payment", enrollment?: EnrollmentStartSelection) {
     setBusy(true); setError("");
     try {
       const response = await fetch(apiBase, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, action: name, attendanceWeekday: chosenWeekday })
+        body: JSON.stringify({ token, action: name, enrollment })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error ?? "Не удалось обновить тест.");
@@ -166,7 +173,12 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
   return (
     <main className="mx-auto max-w-3xl px-4 py-10">
       <h1 className="text-2xl font-bold">{token || invitation ? "Ваш путь после пробного занятия" : "Запись на пробное занятие"}</h1>
-      {invitation ? <div className="panel mt-4 p-5"><p className="font-semibold">Рады, что вы решили продолжить!</p><p className="mt-2 text-sm">Пробное уже состоялось: {dateLabel(invitation.trialDate)}, {invitation.trialTime} · {invitation.branch} · {invitation.group}.</p><p className="mt-1 text-sm">{invitation.address}</p><p className="mt-3 text-sm text-[var(--muted)]">Создайте кабинет и заполните данные семьи. Затем выберите график, подпишите документы через F.Doc и оплатите занятия. Повторно записываться на пробное не нужно.</p></div> : null}
+      {invitation ? <div className="panel mt-4 p-5"><p className="font-semibold">Рады, что вы решили продолжить!</p><p className="mt-2 text-sm">Пробное уже состоялось: {dateLabel(invitation.trialDate)}, {invitation.trialTime} · {invitation.branch} · {invitation.group}.</p><p className="mt-1 text-sm">{invitation.address}</p><p className="mt-3 text-sm text-[var(--muted)]">Создайте кабинет и заполните данные семьи. Затем подпишите договор и согласие через F.Doc. После подписания можно оплатить занятия.</p></div> : null}
+      {invitation?.firstPaidDate ? <div className="panel mt-4 grid gap-2 p-5 text-sm">
+        <p><strong>Первое платное занятие</strong> · {dateLabel(invitation.firstPaidDate)}</p>
+        <p><strong>График</strong> · {invitation.weekday ? `раз в неделю, ${weekdayLabels[invitation.weekday]}` : "все занятия группы"}</p>
+        {invitation.amountKopeks !== null ? <p><strong>Первый счёт</strong> · {(invitation.amountKopeks / 100).toLocaleString("ru-RU")} ₽</p> : null}
+      </div> : null}
       {mode === "TEST" ? <p className="mt-2 text-sm text-[var(--muted)]">Тестовый стенд: используйте вымышленные данные ребёнка и паспорта. Деньги при тестовой оплате не списываются.</p> : !invitation ? <p className="mt-2 text-sm text-[var(--muted)]">Запишитесь на бесплатное пробное занятие. После него тренер расскажет, как прошло занятие, и поможет с дальнейшими шагами.</p> : null}
       {!token ? <>
         <nav className={`mt-7 grid ${invitation ? "grid-cols-2" : "grid-cols-4"} gap-2`} aria-label="Шаги записи">
@@ -183,7 +195,7 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
           <label className="label">{existingLogin ? "Пароль" : "Придумайте пароль"}<input className="field" value={password} onChange={(event) => setPassword(event.target.value)} type="password" minLength={existingLogin ? 1 : 10} maxLength={128} required autoComplete={existingLogin ? "current-password" : "new-password"} /></label>
           {!existingLogin ? <label className="label">Повторите пароль<input className="field" value={passwordConfirm} onChange={(event) => setPasswordConfirm(event.target.value)} type="password" minLength={10} maxLength={128} required autoComplete="new-password" aria-invalid={Boolean(passwordConfirm && password !== passwordConfirm)} /></label> : null}
           {!existingLogin && passwordConfirm && password !== passwordConfirm ? <p className="text-sm text-red-700">Пароли не совпадают.</p> : null}
-          <Button type="submit" disabled={busy || (!existingLogin && Boolean(passwordConfirm && password !== passwordConfirm))}>Продолжить</Button>
+          <Button type="submit" disabled={!ready || busy || (!existingLogin && Boolean(passwordConfirm && password !== passwordConfirm))}>Продолжить</Button>
           {invitation ? <button className="text-left text-sm underline" type="button" onClick={() => { setExistingLogin(!existingLogin); setError(""); }}>{existingLogin ? "Создать новый кабинет" : "Уже есть кабинет? Войти"}</button> : <p className="text-sm text-[var(--muted)]">Уже есть кабинет? <a className="underline" href="/login">Войти</a></p>}
         </form> : null}
         {stage === 2 ? <form className="panel mt-6 grid gap-4 p-5" onSubmit={saveDetails}>
@@ -194,7 +206,7 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
           <label className="label">Имя и фамилия ребёнка<input className="field" value={childName} onChange={(event) => setChildName(event.target.value)} required /></label>
           <label className="label">Дата рождения ребёнка<input className="field" value={childBirthDate} onChange={(event) => setChildBirthDate(event.target.value)} type="date" required /></label>
           {parent?.benefitStatus === "APPROVED" ? <p className="rounded-lg bg-[var(--surface)] p-4 text-sm">{benefitStatusLabels.APPROVED}: {benefitLabel(parent.benefitCategory)}. Скидка 10% применяется к новым счетам.</p> : <BenefitSelection value={benefitCategory} onChange={category => { setBenefitCategory(category); setBenefitFile(null); }} onFileChange={setBenefitFile} hasEvidence={hasBenefitEvidence} selectedFileName={benefitFile?.name} />}
-          <Button type="submit" disabled={busy}>{invitation ? "Продолжить к выбору графика" : "Выбрать группу"}</Button>
+          <Button type="submit" disabled={!ready || busy}>{invitation ? "Продолжить к документам" : "Выбрать группу"}</Button>
         </form> : null}
         {stage === 3 ? <section className="mt-6 grid gap-4">
           <div className="panel p-5"><h2 className="text-lg font-bold">Выберите группу и пробное занятие</h2>
@@ -245,8 +257,8 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
                   journey.trialAttended === false ? "Жаль, что не получилось прийти" : "Ваша запись на пробное сохранена"}
               </h2>
               <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
-                {journey.invoice?.status === "PAID" ? "Оплата отмечена. Ребёнок появится в будущих табелях группы." :
-                  continuing ? "Тренер подтвердил продолжение. Выберите удобный график, затем подпишите документы и оплатите занятия." :
+                {journey.invoice?.status === "PAID" ? "Оплата отмечена. Занятия проходят по выбранному графику." :
+                  continuing ? journey.scheduleChosen ? "График подтверждён. Здесь можно подписать документы и оплатить занятия." : journey.staffEnrollment ? "Администратор готовит график и дату начала занятий." : "Тренер подтвердил продолжение. Выберите график и дату начала занятий." :
                   journey.trialStatus === "NOT_PLANNING" ? "Мы сохранили вашу заявку. Если захотите вернуться, свяжитесь с администратором." :
                   journey.trialStatus === "CONTACT_COLLECTED" ? "Тренер связался с вами. Как только решение о продолжении будет отмечено, здесь появится следующий шаг." :
                   journey.trialAttended === true ? "Тренер скоро свяжется с вами и расскажет, как прошло занятие." :
@@ -257,7 +269,7 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
 
             {continuing ? <>
               <div className="grid gap-3 sm:grid-cols-3" aria-label="Этапы оформления">
-                {["Выбрать график", "Подписать документы", "Оплатить занятия"].map((label, index) => {
+                {[journey.staffEnrollment ? "Согласованные условия" : "Выбрать график", "Подписать документы", "Оплатить занятия"].map((label, index) => {
                   const complete = index === 0 ? journey.scheduleChosen : index === 1 ? journey.signingStatus === "SIGNED" : journey.invoice?.status === "PAID";
                   const current = index === 0 ? !journey.scheduleChosen : index === 1 ? journey.scheduleChosen && journey.signingStatus !== "SIGNED" : journey.signingStatus === "SIGNED" && journey.invoice?.status !== "PAID";
                   return <div key={label} className={`rounded-xl border p-4 ${current ? "border-[var(--accent)] bg-[var(--blue-soft)]" : "border-[var(--line)] bg-white"}`}>
@@ -267,16 +279,20 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
                 })}
               </div>
 
-              {!journey.scheduleChosen ? <div className="panel grid gap-4 p-6">
+              {!journey.scheduleChosen && !journey.staffEnrollment ? <div className="panel grid gap-4 p-6">
                 <div><h3 className="text-lg font-bold">Как ребёнок будет заниматься?</h3>
                   <p className="mt-1 text-sm text-[var(--muted)]">Выберите график. Затем мы предложим отправить SMS со ссылкой на договор и согласие.</p></div>
-                <label className="label">Планируемый график<select className="field" value={chosenWeekday} onChange={(event) => setChosenWeekday(Number(event.target.value))}>
-                  <option value={0}>Все занятия группы</option>
-                  {journey.weekdays.map((weekday) => <option key={weekday} value={weekday}>Раз в неделю: {weekdayLabels[weekday]}</option>)}
-                </select></label>
-                <div><Button type="button" disabled={busy} onClick={() => void action("choose-schedule")}>Продолжить к документам</Button></div>
+                <EnrollmentStartFields trialDate={journey.trialDate} dates={journey.paidStartOptions ?? []} busy={busy}
+                  confirmLabel="Продолжить к документам" onConfirm={selection => void action("confirm-enrollment", selection)} />
               </div> : null}
 
+              {journey.invoice && journey.signingStatus !== "SIGNED" ? <div className="panel grid gap-2 p-5">
+                <h3 className="text-lg font-bold">Первый счёт</h3>
+                <p className="text-2xl font-bold">{(journey.invoice.amountKopeks / 100).toLocaleString("ru-RU")} ₽</p>
+                <BenefitBreakdown invoice={journey.invoice} />
+                <p className="text-sm">{journey.invoice.paidDates.map(date => dateLabel(date)).join(" · ")}</p>
+                <p className="text-sm text-[var(--muted)]">Оплата откроется после подписания договора и согласия.</p>
+              </div> : null}
               {journey.scheduleChosen && journey.signingStatus !== "SIGNED" ? <div className="panel p-6">
                 <p className="text-sm font-semibold text-[var(--accent-strong)]">Документы для зачисления</p>
                 <h3 className="mt-1 text-xl font-bold">{journey.signingStatus === "WAITING" || journey.signingStatus === "SENT" ? "Проверьте SMS от F.Doc" : journey.signingStatus === "ERROR" ? "Не удалось отправить документы" : journey.signingStatus === "DECLINED" || journey.signingStatus === "EXPIRED" ? "Подписание не завершено" : "Подпишите договор и согласие"}</h3>
@@ -299,7 +315,7 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
 
               {journey.signingStatus === "SIGNED" ? <div className="panel grid gap-3 p-6">
                 <h3 className="text-xl font-bold">Документы подписаны</h3>
-                <p className="text-sm text-[var(--muted)]">Договор и согласие {journey.signingMethod === "MANUAL" ? "проверены администратором" : "подписаны через F.Doc"}. Теперь можно оплатить занятия.</p>
+                <p className="text-sm text-[var(--muted)]">Договор и согласие {journey.signingMethod === "MANUAL" ? "проверены администратором" : "подписаны через F.Doc"}.</p>
                 <div className="flex gap-4 text-sm font-semibold text-[var(--accent-strong)]">
                   <a className="underline" href={`/api/trials/${journey.trialId}/signing/contract`}>Скачать договор</a>
                   <a className="underline" href={`/api/trials/${journey.trialId}/signing/consent`}>Скачать согласие</a>
@@ -312,9 +328,11 @@ export function TestJourneyClient({ groups, token, parent, staffSession, mode = 
                 </div> : <div className="grid gap-3"><p className="text-sm">Счёт формируется. Обычно это занимает несколько секунд.</p>
                   <div><Button variant="secondary" type="button" disabled={busy} onClick={() => void action("refresh")}>Проверить счёт</Button></div>
                 </div>}
-                {journey.invoice && journey.invoice.status !== "PAID" && mode === "TEST" ? <div><Button type="button" disabled={busy} onClick={() => void action("simulate-payment")}>Симулировать оплату без списания денег</Button></div> : null}
-                {journey.invoice && journey.invoice.status !== "PAID" && mode === "TEST" ? <p className="text-sm text-[var(--muted)]">На тестовом стенде кнопка отмечает счёт оплаченным без списания денег.</p> : null}
-                {journey.invoice && journey.invoice.status !== "PAID" && mode === "PRODUCTION" ? <a className="inline-flex rounded-lg bg-[var(--accent)] px-4 py-3 font-semibold text-white" href={`/parent/payments?invoice=${journey.invoice.id}`}>Перейти к оплате</a> : null}
+                {journey.invoice && !journey.invoice.awaitingTrialSignature && journey.invoice.status !== "PAID" && mode === "TEST" ? <div><Button type="button" disabled={busy} onClick={() => void action("simulate-payment")}>Симулировать оплату без списания денег</Button></div> : null}
+                {journey.invoice && !journey.invoice.awaitingTrialSignature && journey.invoice.status !== "PAID" && mode === "TEST" ? <p className="text-sm text-[var(--muted)]">На тестовом стенде кнопка отмечает счёт оплаченным без списания денег.</p> : null}
+                {journey.invoice && !journey.invoice.awaitingTrialSignature && journey.invoice.status !== "PAID" && mode === "PRODUCTION" ? <a className="inline-flex rounded-lg bg-[var(--accent)] px-4 py-3 font-semibold text-white" href={`/parent/payments?invoice=${journey.invoice.id}`}>Перейти к оплате</a> : null}
+                {journey.invoice?.awaitingTrialSignature ? <div><Button variant="secondary" type="button" disabled={busy} onClick={() => void action("refresh")}>Обновить статус оплаты</Button></div> : null}
+                {journey.invoice ? <a className="text-sm font-semibold text-[var(--accent-strong)] underline" href="/parent/payments">Все счета в личном кабинете</a> : null}
               </div> : null}
 
               <div className="panel grid gap-2 p-5 text-sm">
