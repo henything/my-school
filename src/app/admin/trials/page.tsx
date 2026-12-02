@@ -62,15 +62,21 @@ export default async function TrialsPage() {
                         {trial.convertedChild ? <span>Ребёнок: {trial.convertedChild.fullName}</span> : null}
                       </div>
                       {trial.comment ? <p className="mt-2 text-sm text-[var(--muted)]">{trial.comment}</p> : null}
-                      {trial.journey?.mode === "PRODUCTION" ? <p className="mt-2 text-sm">Заявка на зачисление · {trial.journey.paidAt ? "оплачена" : trial.journey.invoiceId ? "ожидает оплату" : "в работе"}</p> : null}
+                      {trial.journey?.mode === "PRODUCTION" ? <p className="mt-2 text-sm">Заявка на зачисление · {trial.journey.paidAt ? "оплачена" : trial.journey.invoiceId ? trial.signingPackage?.status === "SIGNED" ? "ожидает оплату" : "ожидает подпись" : "в работе"}</p> : null}
                       {trial.journey?.processingError ? <p className="mt-2 rounded-lg border border-red-300 bg-red-50 p-2 text-sm text-red-800">Требует проверки: {trial.journey.processingError}</p> : null}
                     </div>
                     <StatusBadge status={trial.status} />
                   </div>
                   {!isClosed && trial.status !== "WANTS_TO_CONTINUE" && trial.status !== "NOT_PLANNING" ? <TrialAttendanceButtons trialId={trial.id} status={trial.status} /> : null}
                   {trial.trialAttended === true && ["TRIAL_ATTENDED", "CONTACT_COLLECTED"].includes(trial.status) ? <TrialTaskActions trial={trial} /> : null}
-                  {trial.status === "WANTS_TO_CONTINUE" && !trial.convertedChild && !trial.signingPackage ? <div className="mt-4"><TrialEnrollmentLink trialId={trial.id} /></div> : null}
-                  {process.env.FDOC_MVP_ENABLED === "true" ? <TrialSigningControls trialId={trial.id} attended={trial.trialAttended === true} signing={trial.signingPackage} canDownload canManual={trial.status === "WANTS_TO_CONTINUE" && trial.convertedChild?.status === "TRIAL"} /> : null}
+                  {trial.status === "WANTS_TO_CONTINUE" && trial.journey && !trial.journey.invoiceId && trial.signingPackage
+                    ? <p className="mt-2 text-sm text-[var(--warning-strong)]">Проверьте уже отправленные документы и согласованный старт перед выставлением первого счёта.</p> : null}
+                  {(trial.status === "WANTS_TO_CONTINUE" && (!trial.convertedChild || (trial.enrollmentInvite?.claimed && !trial.journey?.invoiceId && !trial.signingPackage))
+                    || (trial.journey?.billingConfirmed && trial.enrollmentInvite && trial.convertedChild?.status === "ACTIVE"))
+                    ? <div className="mt-4"><TrialEnrollmentLink trialId={trial.id} canConfigure={trial.status === "WANTS_TO_CONTINUE"} preparedDate={trial.journey?.firstPaidDate} /></div> : null}
+                  {process.env.FDOC_MVP_ENABLED === "true" && (!trial.enrollmentInvite || trial.enrollmentInvite.claimed)
+                    ? <TrialSigningControls trialId={trial.id} attended={trial.trialAttended === true} signing={trial.signingPackage} canDownload
+                      canManual={Boolean(trial.journey?.billingConfirmed || (trial.status === "WANTS_TO_CONTINUE" && trial.convertedChild?.status === "TRIAL"))} /> : null}
                   {!trial.journey && trial.status !== "WANTS_TO_CONTINUE" ? <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
                     <ConvertTrialForm trial={trial} groups={activeGroups} childRows={children} parents={parents} />
                     <TransferTrialForm trialId={trial.id} disabled={isClosed} />

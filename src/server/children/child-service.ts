@@ -679,13 +679,20 @@ export async function ensureEnrollmentSubscriptions(
   tx: Prisma.TransactionClient,
   currentUser: CurrentUser,
   childId: string,
-  startDate: Date
+  startDate: Date,
+  includeElapsedMonths = false
 ) {
   await ensureCurrentMonthSubscriptionForChild(tx, currentUser, childId, startDate);
 
   const today = todayInMoscow();
   const currentMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-  if (startDate < currentMonthStart) {
+  if (includeElapsedMonths) {
+    for (let month = new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth() + 1, 1));
+      month <= currentMonthStart;
+      month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1))) {
+      await ensureCurrentMonthSubscriptionForChild(tx, currentUser, childId, month);
+    }
+  } else if (startDate < currentMonthStart) {
     await ensureCurrentMonthSubscriptionForChild(tx, currentUser, childId, today);
   }
 }

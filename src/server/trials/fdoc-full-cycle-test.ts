@@ -1,3 +1,4 @@
+import { writeAuditLog } from "@/server/audit/audit-service";
 import { isTemplateActiveOnDate, signingScheduleReferenceDate, templateMatchesLesson, templatesOnDate } from "@/server/schedule/template-period";
 import { todayInMoscow } from "@/server/children/attendance-plan";
 import { requestBenefit } from "@/server/parents/benefit-service";
@@ -17,6 +18,7 @@ import { countActiveChildren } from "@/server/groups/capacity";
 import { ensureGroupOverCapacityTask } from "@/server/tasks/task-service";
 import { firstPaidLessonAfter, lessonStartsAt, paymentDeadline, reservationDeadline } from "./test-journey-rules";
 import { convertTrial } from "./trial-service";
+import { createConfirmedEnrollment, enrollmentLessons, enrollmentScheduleInput, resolveEnrollmentStart } from "./confirmed-enrollment";
 import { syncTrialSigningByPackageId } from "./trial-signing-service";
 import { countUnclaimedInvites } from "./enrollment-reservations";
 import { activeBookingGroup, contextFor, assertBookingOpen, type JourneyMode } from "./journey-context";
@@ -225,7 +227,7 @@ async function findJourney(token: string, user: CurrentUser, mode: JourneyMode) 
   if (!isId && !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Ссылка на заявку недействительна.");
   const journey = await getPrisma().trialTestJourney.findFirst({
     where: { schoolId, mode, ...(isId ? { id: token } : { tokenHash: hashToken(token) }) },
-    include: { trial: { include: { lesson: true, signingPackage: true, convertedChild: { include: { parent: { include: { account: true } } } }, group: { include: { scheduleTemplates: { where: { status: "ACTIVE" }, select: { weekday: true, startTime: true, validFrom: true, validUntil: true } } } } } } }
+    include: { trial: { include: { lesson: true, signingPackage: true, enrollmentInvite: { select: { id: true } }, convertedChild: { include: { parent: { include: { account: true } } } }, group: { include: { scheduleTemplates: { where: { status: "ACTIVE" }, select: { weekday: true, startTime: true, validFrom: true, validUntil: true } } } } } } }
   });
   if (!journey || user.schoolId !== schoolId || (user.role === "PARENT" && journey.trial.convertedChild?.parent?.account?.userId !== user.id)) {
     throw new Error("Заявка не найдена в этом кабинете.");
@@ -239,17 +241,72 @@ async function invoiceForChild(schoolId: string, childId: string | null) {
   return getPrisma().invoice.findFirst({
     where: { schoolId, childId, status: { not: "CANCELLED" } },
     orderBy: { createdAt: "desc" },
-    select: { id: true, number: true, amountKopeks: true, amountBeforeDiscountKopeks: true, discountPercent: true, discountCategory: true, discountAmountKopeks: true, paidAmountKopeks: true, status: true, dueDate: true,
+    select: { id: true, number: true, amountKopeks: true, amountBeforeDiscountKopeks: true, discountPercent: true, discountCategory: true, discountAmountKopeks: true, paidAmountKopeks: true, status: true, dueDate: true, awaitingTrialSignature: true,
       subscription: { select: { lessonSnapshots: { select: { lessonDate: true }, orderBy: { lessonDate: "asc" } } } } }
   });
+}
+
+export async function confirmParentEnrollment(token: string, user: CurrentUser, raw: unknown, mode: JourneyMode) {
+  if (user.role !== "PARENT") throw new Error("График выбирает родитель в своём кабинете.");
+  const journey = await findJourney(token, user, mode);
+  if (journey.trial.enrollmentInvite) throw new Error("Условия записи по персональной ссылке уточняет администратор.");
+  const input = enrollmentScheduleInput.parse(raw);
+  const admin = await testAdmin(journey.schoolId);
+  await getPrisma().$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM trial_participants WHERE id = ${journey.trialId}::uuid FOR UPDATE`;
+    const current = await tx.trialTestJourney.findUniqueOrThrow({
+      where: { id: journey.id },
+      include: { trial: { include: { lesson: true, signingPackage: true } } }
+    });
+    const trial = current.trial;
+    if (!trial.convertedChildId) throw new Error("Карточка ребёнка в заявке не найдена.");
+    await tx.$queryRaw`SELECT id FROM children WHERE id = ${trial.convertedChildId}::uuid FOR UPDATE`;
+    const ownedChild = await tx.child.findFirst({
+      where: { id: trial.convertedChildId, schoolId: current.schoolId, parent: { archivedAt: null, account: { userId: user.id, status: "ACTIVE" } } },
+      select: { id: true }
+    });
+    if (!ownedChild) throw new Error("Заявка не найдена в этом кабинете.");
+    if (current.billingConfirmedAt) {
+      if ((current.attendanceWeekday ?? 0) === input.weekday && current.firstPaidLessonDate &&
+          dateToKey(current.firstPaidLessonDate) === input.expectedFirstDate) return;
+      throw new Error("График уже подтверждён. Для изменения обратитесь к администратору.");
+    }
+    if (trial.status !== "WANTS_TO_CONTINUE" || trial.trialAttended !== true) throw new Error("Дождитесь решения после пробного занятия.");
+    if (current.invoiceId || ["SENT", "WAITING", "SIGNED"].some(status => status === trial.signingPackage?.status)) {
+      throw new Error("Документы уже отправлены. Администратор проверит согласованный старт перед выставлением счёта.");
+    }
+    await tx.$queryRaw`SELECT id FROM groups WHERE id = ${trial.groupId}::uuid FOR UPDATE`;
+    const group = await tx.trainingGroup.findFirstOrThrow({
+      where: { id: trial.groupId, schoolId: current.schoolId, ...activeBookingGroup },
+      select: { capacityLimit: true }
+    });
+    const now = new Date();
+    const [active, reserved, invited] = await Promise.all([
+      tx.child.count({ where: { schoolId: current.schoolId, currentGroupId: trial.groupId, status: "ACTIVE" } }),
+      tx.trialTestJourney.count({ where: { id: { not: current.id }, paidAt: null, reserveExpiresAt: { gt: now }, trial: { groupId: trial.groupId } } }),
+      countUnclaimedInvites(tx, trial.groupId, now)
+    ]);
+    if (active + reserved + invited >= group.capacityLimit) throw new Error("В группе нет свободного места. Обратитесь к администратору.");
+
+    const start = await resolveEnrollmentStart(tx, trial, input);
+    const invoiceId = await createConfirmedEnrollment(tx, admin, trial, current, start);
+    await writeAuditLog({ schoolId: current.schoolId, actorUserId: user.id, action: "TRIAL_PAID_START_CONFIRMED",
+      entityType: "TrialParticipant", entityId: trial.id, newValue: { firstPaidLessonDate: dateToKey(start.firstPaidDate), weekday: start.weekday, invoiceId }
+    }, tx);
+  }, { timeout: 20_000 });
+  await finalizeSignedTestJourneyByTrialId(journey.trialId);
+  return getTestJourney(token, user, mode);
 }
 
 export async function getTestJourney(token: string, user: CurrentUser, mode: JourneyMode = "TEST") {
   const journey = await findJourney(token, user, mode);
   const trial = journey.trial;
+  const paidStartOptions = !trial.enrollmentInvite && trial.status === "WANTS_TO_CONTINUE" && !journey.invoiceId
+    ? [...new Set((await enrollmentLessons(getPrisma(), trial)).map(lesson => dateToKey(lesson.lessonDate)))]
+    : null;
   const invoice = journey.invoiceId ? await getPrisma().invoice.findUnique({
     where: { id: journey.invoiceId },
-    select: { id: true, number: true, amountKopeks: true, amountBeforeDiscountKopeks: true, discountPercent: true, discountCategory: true, discountAmountKopeks: true, paidAmountKopeks: true, status: true, dueDate: true,
+    select: { id: true, number: true, amountKopeks: true, amountBeforeDiscountKopeks: true, discountPercent: true, discountCategory: true, discountAmountKopeks: true, paidAmountKopeks: true, status: true, dueDate: true, awaitingTrialSignature: true,
       subscription: { select: { lessonSnapshots: { select: { lessonDate: true }, orderBy: { lessonDate: "asc" } } } } }
   }) : mode === "TEST" ? await invoiceForChild(journey.schoolId, trial.convertedChildId) : null;
   return {
@@ -263,14 +320,16 @@ export async function getTestJourney(token: string, user: CurrentUser, mode: Jou
     consentStatus: trial.signingPackage?.consentStatus ?? null,
     childStatus: trial.convertedChild?.status ?? null,
     attendanceWeekday: journey.attendanceWeekday,
-    scheduleChosen: Boolean(journey.scheduleChosenAt),
+    scheduleChosen: Boolean(journey.scheduleChosenAt && (trial.enrollmentInvite ? journey.invoiceId : paidStartOptions === null || journey.billingConfirmedAt)),
+    paidStartOptions,
+    staffEnrollment: Boolean(trial.enrollmentInvite),
     weekdays: [...new Set(templatesOnDate(trial.group.scheduleTemplates, signingScheduleReferenceDate(journey)).map((template) => template.weekday))].sort(),
     reserveExpiresAt: journey.reserveExpiresAt?.toISOString() ?? null,
     paymentDueAt: journey.paymentDueAt?.toISOString() ?? null,
     firstPaidLessonDate: journey.firstPaidLessonDate ? dateToKey(journey.firstPaidLessonDate) : null,
     invoice: invoice ? {
       id: invoice.id, number: invoice.number, amountKopeks: invoice.amountKopeks, amountBeforeDiscountKopeks: invoice.amountBeforeDiscountKopeks, discountPercent: invoice.discountPercent, discountCategory: invoice.discountCategory, discountAmountKopeks: invoice.discountAmountKopeks,
-      paidAmountKopeks: invoice.paidAmountKopeks, status: invoice.status,
+      paidAmountKopeks: invoice.paidAmountKopeks, status: invoice.status, awaitingTrialSignature: invoice.awaitingTrialSignature,
       dueDate: dateToKey(invoice.dueDate), paidDates: invoice.subscription?.lessonSnapshots.map((snapshot) => dateToKey(snapshot.lessonDate)) ?? []
     } : null
   };
@@ -284,25 +343,10 @@ export async function refreshTestJourney(token: string, user: CurrentUser, mode:
   return getTestJourney(token, user, mode);
 }
 
-export async function chooseTestSchedule(token: string, user: CurrentUser, weekdayRaw: unknown, mode: JourneyMode = "TEST") {
-  const journey = await findJourney(token, user, mode);
-  if (user.role !== "PARENT") throw new Error("График выбирает родитель в своём кабинете.");
-  if (journey.trial.status !== "WANTS_TO_CONTINUE") throw new Error("Дождитесь решения после пробного занятия.");
-  if (!journey.reserveExpiresAt || journey.reserveExpiresAt <= new Date()) throw new Error("Резерв места истёк. Обратитесь к администратору.");
-  if (journey.scheduleChosenAt) throw new Error("График уже выбран. Для изменения обратитесь к администратору.");
-  const weekday = z.union([z.literal(0), z.number().int().min(1).max(7)]).parse(weekdayRaw);
-  const templates = templatesOnDate(journey.trial.group.scheduleTemplates, signingScheduleReferenceDate(journey));
-  if (!templates.length) throw new Error("Для начала платных занятий нет действующего расписания. Обратитесь к администратору.");
-  if (weekday !== 0 && !templates.some((template) => template.weekday === weekday)) {
-    throw new Error("В группе нет занятия в выбранный день.");
-  }
-  await getPrisma().trialTestJourney.update({ where: { id: journey.id }, data: { attendanceWeekday: weekday === 0 ? null : weekday, scheduleChosenAt: new Date() } });
-  return getTestJourney(token, user, mode);
-}
-
 export async function startTestSigning(token: string, user: CurrentUser, mode: JourneyMode = "TEST") {
   const journey = await findJourney(token, user, mode);
   if (user.role !== "PARENT") throw new Error("Документы отправляются из кабинета родителя.");
+  if (!journey.invoiceId) throw new Error("Сначала подтвердите график и дату старта.");
   await startTrialSigning(user, journey.trialId);
   return getTestJourney(token, user, mode);
 }
@@ -310,14 +354,32 @@ export async function startTestSigning(token: string, user: CurrentUser, mode: J
 export async function finalizeSignedTestJourneyByTrialId(trialId: string) {
   const updated = await getPrisma().trialTestJourney.findUnique({
     where: { trialId },
-    include: { trial: { include: { lesson: true, signingPackage: true } } }
+    include: { trial: { include: { lesson: true, signingPackage: true, enrollmentInvite: { select: { id: true } } } } }
   });
   if (!updated) return;
   await contextFor(updated.mode === "PRODUCTION" ? "PRODUCTION" : "TEST");
   if (updated.trial.signingPackage?.status !== "SIGNED" || updated.paymentDueAt) return;
 
+  if (!updated.billingConfirmedAt && !updated.invoiceId && updated.trial.status !== "CONVERTED_TO_ACTIVE") return;
+
   const now = new Date();
   const dueAt = paymentDeadline(now);
+  if (updated.billingConfirmedAt && updated.trial.convertedChildId) {
+    const childId = updated.trial.convertedChildId;
+    await getPrisma().$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM children WHERE id = ${childId}::uuid FOR UPDATE`;
+      const claimed = await tx.trialTestJourney.updateMany({
+        where: { id: updated.id, paymentDueAt: null },
+        data: { paymentDueAt: dueAt }
+      });
+      if (!claimed.count) return;
+      await tx.invoice.updateMany({
+        where: { schoolId: updated.schoolId, childId, awaitingTrialSignature: true },
+        data: { awaitingTrialSignature: false, dueDate: todayInMoscow(dueAt), paymentDeadlineAt: dueAt }
+      });
+    });
+    return;
+  }
   if (updated.reserveExpiresAt && updated.reserveExpiresAt < now) {
     await getPrisma().$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "groups" WHERE "id" = ${updated.trial.groupId}::uuid FOR UPDATE`;
@@ -386,10 +448,15 @@ export async function simulateTestPayment(token: string, user: CurrentUser) {
     throw new Error("Сначала подпишите оба документа и обновите статус.");
   }
   const admin = await testAdmin(journey.schoolId);
-  const invoice = await invoiceForChild(journey.schoolId, journey.trial.convertedChildId);
+  const invoice = journey.invoiceId ? await getPrisma().invoice.findUnique({ where: { id: journey.invoiceId } }) :
+    await invoiceForChild(journey.schoolId, journey.trial.convertedChildId);
   if (!invoice) throw new Error("Счёт ещё не создан.");
   if (invoice.status !== "PAID") {
     await markInvoicePaidManually(admin, invoice.id, { comment: "ТЕСТ: имитация оплаты без списания денег" });
+  }
+  if (journey.billingConfirmedAt) {
+    await getPrisma().trialTestJourney.updateMany({ where: { id: journey.id, paidAt: null }, data: { paidAt: new Date() } });
+    return { journey: await getTestJourney(token, user), activationUrl: null };
   }
   await getPrisma().$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "trial_test_journeys" WHERE "id" = ${journey.id}::uuid FOR UPDATE`;
@@ -489,6 +556,10 @@ export async function activatePaidProductionJourney(invoiceId: string) {
       throw new Error("Счёт не соответствует заявке на пробное.");
     }
     const paidAt = invoice.paidAt ?? new Date();
+    if (latest.billingConfirmedAt) {
+      await tx.trialTestJourney.update({ where: { id: journey.id }, data: { paidAt } });
+      return;
+    }
     const missed = latest.paymentDueAt && paidAt > latest.paymentDueAt
       ? invoice.subscription?.lessonSnapshots.filter((snapshot) =>
           lessonStartsAt({ lessonDate: snapshot.lessonDate, startTime: snapshot.lesson.startTime }) <= paidAt) ?? []

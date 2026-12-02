@@ -32,15 +32,16 @@ export async function startTrialSigning(user: CurrentUser, trialId: string) {
   const prisma = getPrisma();
   const trial = await prisma.trialParticipant.findFirstOrThrow({
     where: { id: trialId, schoolId: user.schoolId },
-    include: { coach: { select: { userId: true } }, group: { select: { name: true, branchId: true, scheduleTemplates: { where: { status: "ACTIVE" }, select: { weekday: true, validFrom: true, validUntil: true } } } }, convertedChild: { select: { birthDate: true, parent: { select: { account: { select: { userId: true } } } } } } }
+    include: { enrollmentInvite: { select: { claimedAt: true } }, coach: { select: { userId: true } }, group: { select: { name: true, branchId: true, scheduleTemplates: { where: { status: "ACTIVE" }, select: { weekday: true, validFrom: true, validUntil: true } } } }, convertedChild: { select: { birthDate: true, parent: { select: { account: { select: { userId: true } } } } } } }
   });
   assertAccess(user, trial.coach.userId, trial.convertedChild?.parent?.account?.userId);
   const testJourney = await prisma.trialTestJourney.findUnique({ where: { trialId } });
   if (testJourney && (testJourney.mode === "PRODUCTION") !== (process.env.FDOC_ENVIRONMENT === "PRODUCTION")) {
     throw new Error("Контур F.Doc не соответствует заявке.");
   }
-  if (testJourney && (trial.status !== "WANTS_TO_CONTINUE" || !testJourney.scheduleChosenAt)) {
-    throw new Error("Тренер должен подтвердить продолжение, а родитель — выбрать график.");
+  if (testJourney && (!testJourney.scheduleChosenAt ||
+      (testJourney.billingConfirmedAt ? trial.status !== "CONVERTED_TO_ACTIVE" : trial.status !== "WANTS_TO_CONTINUE"))) {
+    throw new Error("После пробного нужно выбрать график и дату старта.");
   }
   if ((!testJourney && trial.status !== "TRIAL_ATTENDED") || trial.trialAttended !== true) {
     throw new Error("Сначала отметьте, что ребёнок посетил пробное занятие.");
@@ -48,6 +49,8 @@ export async function startTrialSigning(user: CurrentUser, trialId: string) {
   if (!trial.childName || !trial.parentName || !trial.parentPhone) {
     throw new Error("Для отправки нужны имя ребёнка, ФИО и телефон родителя.");
   }
+  if (trial.enrollmentInvite && !trial.enrollmentInvite.claimedAt) throw new Error("Сначала родитель должен заполнить анкету по персональной ссылке.");
+  if (testJourney && !testJourney.invoiceId) throw new Error("Сначала подтвердите график и дату старта.");
   assertFdocConfigured();
   const parentPhone = normalizePhone(trial.parentPhone);
   const dynamicTerms = process.env.FDOC_CONTRACT_DYNAMIC_TERMS === "true";
@@ -64,7 +67,7 @@ export async function startTrialSigning(user: CurrentUser, trialId: string) {
   if (testJourney?.reserveExpiresAt && testJourney.reserveExpiresAt < new Date()) {
     throw new Error("Срок резерва места истёк. Администратор должен проверить доступность группы.");
   }
-  if (testJourney && !testJourney.reserveExpiresAt) {
+  if (testJourney && !testJourney.billingConfirmedAt && !testJourney.reserveExpiresAt) {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "groups" WHERE "id" = ${trial.groupId}::uuid FOR UPDATE`;
       const group = await tx.trainingGroup.findUniqueOrThrow({
@@ -152,7 +155,13 @@ export async function syncTrialSigning(user: CurrentUser, trialId: string) {
     }
   });
   assertAccess(user, signing.trial.coach.userId, signing.trial.convertedChild?.parent?.account?.userId);
-  return syncSigningRecord(signing, user.id);
+  if (signing.status === "SIGNED") {
+    await finalizeSignedTestJourneyByTrialId(trialId);
+    return signing;
+  }
+  const updated = await syncSigningRecord(signing, user.id);
+  if (updated.status === "SIGNED") await finalizeSignedTestJourneyByTrialId(trialId);
+  return updated;
 }
 
 export async function syncTrialSigningByPackageId(packageId: string) {
@@ -175,10 +184,11 @@ export async function verifyManualTrialSigning(user: CurrentUser, trialId: strin
   const prisma = getPrisma();
   const trial = await prisma.trialParticipant.findFirstOrThrow({
     where: { id: trialId, schoolId: user.schoolId },
-    include: { testJourney: true }
+    include: { testJourney: true, enrollmentInvite: { select: { claimedAt: true } } }
   });
-  if (!trial.testJourney || trial.testJourney.mode !== "PRODUCTION" || trial.status !== "WANTS_TO_CONTINUE" ||
-      !trial.testJourney.scheduleChosenAt || trial.trialAttended !== true) {
+  if (!trial.testJourney || trial.testJourney.mode !== "PRODUCTION" ||
+      (trial.testJourney.billingConfirmedAt ? trial.status !== "CONVERTED_TO_ACTIVE" : trial.status !== "WANTS_TO_CONTINUE") ||
+      !trial.testJourney.scheduleChosenAt || (!trial.testJourney.invoiceId || (trial.enrollmentInvite && !trial.enrollmentInvite.claimedAt)) || trial.trialAttended !== true) {
     throw new Error("Ручное подтверждение доступно после пробного, решения продолжать и выбора графика.");
   }
   if (trial.testJourney.reserveExpiresAt && trial.testJourney.reserveExpiresAt < new Date()) {

@@ -79,7 +79,7 @@ type GroupEventPayload = { result: { lessonCount: number; childCount: number; ma
 
 test.describe.configure({ mode: "serial" });
 
-test("v1 core flow: roles, schedule, coach attendance, deductions, debt, NOT_ADMITTED, tasks and audit", async ({ page, browser, playwright }) => {
+test("v1 core flow: roles, schedule, coach attendance, deductions, debt without suspension, tasks and audit", async ({ page, browser, playwright }) => {
   const run = runSuffix();
   await loginViaUi(page, SUPER_ADMIN_LOGIN, SUPER_ADMIN_PASSWORD, /\/admin/);
   await expect(page.getByRole("heading", { name: "Пользователи и роли" })).toBeVisible();
@@ -151,16 +151,11 @@ test("v1 core flow: roles, schedule, coach attendance, deductions, debt, NOT_ADM
 
     const today = dateKey(0);
     const lessonOne = await createLesson(adminApi, group.group.id, coach.coach.id, today, "09:00", "09:45");
+    const subscriptionInput = { childId: child.child.id, periodStart: today, periodEnd: today, pricingMode: "BRANCH_TARIFF" };
+    const { preview } = await postJson<{ preview: { pricingToken: string } }>(adminApi, "/api/subscriptions/preview", subscriptionInput, 200);
+    await postJson<SubscriptionPayload>(adminApi, "/api/subscriptions", { ...subscriptionInput, pricingToken: preview.pricingToken });
     const lessonTwo = await createLesson(adminApi, group.group.id, coach.coach.id, today, "10:00", "10:45");
     const lessonThree = await createLesson(adminApi, group.group.id, coach.coach.id, today, "11:00", "11:45");
-
-    await postJson<SubscriptionPayload>(adminApi, "/api/subscriptions", {
-      childId: child.child.id,
-      periodStart: today,
-      periodEnd: dateKey(14),
-      plannedLessonsCount: 1,
-      paymentStatus: "NOT_PAID"
-    });
     let balance = await getJson<BalancePayload>(adminApi, `/api/children/${child.child.id}/balance`);
     expect(balance.balance.cachedLessonBalance).toBe(1);
     expect(balance.balance.transactions.filter((transaction) => transaction.lessonId === lessonOne.lesson.id)).toHaveLength(0);
@@ -204,30 +199,27 @@ test("v1 core flow: roles, schedule, coach attendance, deductions, debt, NOT_ADM
     expect(balance.balance.transactions).toEqual(expect.arrayContaining([expect.objectContaining({ lessonId: lessonTwo.lesson.id, type: "CREDIT_LESSON_USED", amount: -1 })]));
 
     const admissionJob = await postJson<AdmissionJobPayload>(adminApi, "/api/jobs/admission-status-check", { now: `${today}T23:00:00.000Z` }, 200);
-    expect(admissionJob.result.updatedCount).toBeGreaterThanOrEqual(1);
+    expect(admissionJob.result.updatedCount).toBe(0);
+    await postJson<CoachLessonPayload>(
+      coachApi,
+      `/api/coach/lessons/${lessonThree.lesson.id}/attendance`,
+      { records: [{ childId: child.child.id, status: "PRESENT", comment: "Attendance with unpaid balance" }] },
+      200
+    );
     balance = await getJson<BalancePayload>(adminApi, `/api/children/${child.child.id}/balance`);
-    expect(balance.balance.admissionStatus).toBe("NOT_ADMITTED");
-
-    const blocked = await coachApi.post(`/api/coach/lessons/${lessonThree.lesson.id}/attendance`, {
-      data: { records: [{ childId: child.child.id, status: "PRESENT", comment: "must be blocked" }] }
-    });
-    const blockedBody = await blocked.text();
-    expect(blocked.status(), blockedBody).toBe(400);
-    expect(blockedBody).toContain("Ребёнок не допущен");
-    balance = await getJson<BalancePayload>(adminApi, `/api/children/${child.child.id}/balance`);
-    expect(balance.balance.transactions.filter((transaction) => transaction.lessonId === lessonThree.lesson.id)).toHaveLength(0);
+    expect(balance.balance.cachedLessonBalance).toBe(-2);
+    expect(balance.balance.admissionStatus).toBe("CREDIT_LESSON_USED");
 
     await expectForbidden(coachApi, "/api/subscriptions");
     await expectForbidden(coachApi, "/api/audit-logs");
     await expectForbidden(coachApi, `/api/children/${child.child.id}/balance`);
 
     const tasks = await getJson<TasksPayload>(adminApi, "/api/tasks");
-    expect(tasks.tasks.map((task) => task.type)).toEqual(expect.arrayContaining(["CHILD_TOOK_CREDIT_LESSON", "CHILD_NOT_ADMITTED"]));
+    expect(tasks.tasks.map((task) => task.type)).toEqual(expect.arrayContaining(["CHILD_TOOK_CREDIT_LESSON"]));
 
     const operationalCenter = await getJson<OperationalCenterPayload>(adminApi, "/api/admin/operational-center");
-    expect(operationalCenter.operationalCenter.counts.notAdmittedChildren).toBeGreaterThanOrEqual(1);
     expect(operationalCenter.operationalCenter.counts.criticalTasks).toBeGreaterThanOrEqual(1);
-    expect(operationalCenter.operationalCenter.widgets.notAdmittedChildren.map((item) => item.id)).toContain(child.child.id);
+    expect(operationalCenter.operationalCenter.widgets.notAdmittedChildren.map((item) => item.id)).not.toContain(child.child.id);
 
     const audit = await getJson<AuditPayload>(adminApi, "/api/audit-logs?limit=300");
     expect(audit.auditLogs.map((entry) => entry.action)).toEqual(
@@ -238,7 +230,7 @@ test("v1 core flow: roles, schedule, coach attendance, deductions, debt, NOT_ADM
         "ATTENDANCE_RECORD_UPDATED",
         "LESSON_BALANCE_TRANSACTION_CREATED",
         "CHILD_CREDIT_LESSON_USED",
-        "CHILD_ADMISSION_STATUS_UPDATED"
+        "ADMISSION_STATUS_CHECK_RUN"
       ])
     );
 

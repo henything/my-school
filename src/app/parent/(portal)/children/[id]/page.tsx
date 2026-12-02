@@ -1,6 +1,6 @@
 import { CalendarDays, History, RefreshCcw, WalletCards } from "lucide-react";
 import { StatusBadge } from "@/components/badges";
-import { formatDate, formatLessonDateTime, formatTimeRange } from "@/lib/date-format";
+import { formatDate, formatDateTime, formatLessonDateTime, formatTimeRange } from "@/lib/date-format";
 import { labelForEnum } from "@/lib/labels";
 import { requireRole } from "@/server/auth/current-user";
 import { getParentChildDetail } from "@/server/parents/parent-portal-service";
@@ -81,7 +81,7 @@ export default async function ParentChildPage({ params }: ParentChildPageProps) 
                     ) : null}
                     {child.latestSubscription.invoice.manualAdjustmentKopeks !== 0 ? <div>Ручная корректировка: {child.latestSubscription.invoice.manualAdjustmentKopeks > 0 ? "+" : "−"}{formatKopeks(Math.abs(child.latestSubscription.invoice.manualAdjustmentKopeks))}</div> : null}
                     <div className="font-bold">Выставленный счёт: {formatKopeks(child.latestSubscription.invoice.amountKopeks)}</div>
-                    <div>Осталось оплатить: {formatKopeks(child.latestSubscription.invoice.remainingAmountKopeks)}</div>
+                    {child.latestSubscription.invoice.awaitingTrialSignature ? <div>Оплата откроется после подписания документов</div> : <div>Осталось оплатить: {formatKopeks(child.latestSubscription.invoice.remainingAmountKopeks)}</div>}
                   </div>
                 ) : (
                   <div className="mt-2 text-sm text-[var(--muted)]">Счёт по этому абонементу ещё не выставлен.</div>
@@ -98,10 +98,12 @@ export default async function ParentChildPage({ params }: ParentChildPageProps) 
               <div key={invoice.id} className="rounded-lg border border-[#ffe08a] bg-[var(--yellow-soft)] px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold">Счёт {invoice.number}</div>
-                  <StatusBadge status={invoice.status} />
+                  {invoice.awaitingTrialSignature ? "Ждёт подписания" : <StatusBadge status={invoice.status} />}
                 </div>
                 <div className="mt-1 text-sm text-[var(--muted)]">
-                  К оплате {formatKopeks(invoice.remainingAmountKopeks)} до {formatDate(invoice.dueDate)}
+                  {invoice.awaitingTrialSignature
+                    ? `${formatKopeks(invoice.remainingAmountKopeks)} после подписания документов`
+                    : `К оплате ${formatKopeks(invoice.remainingAmountKopeks)} до ${invoice.paymentDeadlineAt ? formatDateTime(invoice.paymentDeadlineAt) + " МСК" : formatDate(invoice.dueDate)}`}
                 </div>
               </div>
             ))}

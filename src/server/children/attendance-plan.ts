@@ -2,10 +2,10 @@ import { dateToKey } from "@/server/schedule/generation";
 
 export type AttendancePlan = { effectiveFrom: Date; weekday: number | null };
 
-export function todayInMoscow() {
+export function todayInMoscow(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(new Date());
+  }).formatToParts(now);
   const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
   return new Date(`${part("year")}-${part("month")}-${part("day")}T00:00:00.000Z`);
 }

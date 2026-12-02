@@ -1,3 +1,4 @@
+import { PaymentReminderList } from "./components/payment-reminder-list";
 import { BillingControlPanel } from "@/components/billing-control-panel";
 import { ManualCorrectionPanel } from "@/app/admin/billing/components/manual-correction-panel";
 import { BillingForms } from "@/app/admin/billing/components/billing-forms";
@@ -28,6 +29,8 @@ export default async function BillingPage() {
       <section>
         <h1 className="mt-2 text-2xl font-bold">Абонементы, оплата и балансы</h1>
       </section>
+
+      <PaymentReminderList invoices={invoices} />
 
       <BillingControlPanel currentUser={currentUser} />
 

@@ -19,10 +19,6 @@ function createPrismaClient() {
 }
 
 export function getPrisma() {
-  if (process.env.NODE_ENV === "production") {
-    return createPrismaClient();
-  }
-
   globalForPrisma.prisma ??= createPrismaClient();
   return globalForPrisma.prisma;
 }

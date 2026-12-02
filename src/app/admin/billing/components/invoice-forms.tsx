@@ -22,6 +22,7 @@ type InvoiceOption = {
   number: string;
   status: string;
   remainingAmountKopeks: number;
+  awaitingTrialSignature?: boolean;
   child: { fullName: string };
 };
 
@@ -47,7 +48,7 @@ async function submitJson<T = unknown>(path: string, body: unknown) {
 
 export function InvoiceForms({ subscriptions, invoices }: InvoiceFormsProps) {
   const invoiceableSubscriptions = subscriptions.filter((subscription) => subscription.paymentStatus === "NOT_INVOICED");
-  const openInvoices = invoices.filter((invoice) => !["PAID", "CANCELLED"].includes(invoice.status));
+  const openInvoices = invoices.filter((invoice) => !invoice.awaitingTrialSignature && !["PAID", "CANCELLED"].includes(invoice.status));
 
   return (
     <section className="grid gap-4 lg:grid-cols-2">

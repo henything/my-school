@@ -57,11 +57,12 @@ export async function getAnalyticsDashboard(currentUser: CurrentUser, filters: {
       }
     }),
     prisma.invoice.findMany({
-      where: { schoolId: currentUser.schoolId, status: { notIn: NON_DEBT_INVOICE_STATUSES } },
+      where: { schoolId: currentUser.schoolId, status: { notIn: NON_DEBT_INVOICE_STATUSES }, awaitingTrialSignature: false },
       select: {
         amountKopeks: true,
         paidAmountKopeks: true,
         dueDate: true,
+        paymentDeadlineAt: true,
         parentId: true,
         subscription: { select: { groupId: true, lessonSnapshots: { select: { groupId: true } } } }
       }

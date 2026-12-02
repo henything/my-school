@@ -65,6 +65,8 @@ export async function createParentInvoicePayment(currentUser: CurrentUser, invoi
       }
     });
 
+    if (invoice.awaitingTrialSignature) throw new Error("Счёт доступен к оплате после подписания документов.");
+
     if (invoice.child.status === "ARCHIVED") throw new Error("Ребёнок в архиве. По вопросам оплаты обратитесь к администратору.");
 
     const amountKopeks = invoice.amountKopeks - invoice.paidAmountKopeks;

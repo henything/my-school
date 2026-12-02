@@ -235,6 +235,8 @@ export function serializeInvoice(invoice: InvoiceRecord) {
     periodStart: invoice.periodStart ? dateToKey(invoice.periodStart) : null,
     periodEnd: invoice.periodEnd ? dateToKey(invoice.periodEnd) : null,
     dueDate: dateToKey(invoice.dueDate),
+    awaitingTrialSignature: invoice.awaitingTrialSignature,
+    paymentDeadlineAt: invoice.paymentDeadlineAt?.toISOString() ?? null,
     issuedAt: invoice.issuedAt.toISOString(),
     paidAt: invoice.paidAt?.toISOString() ?? null,
     cancelledAt: invoice.cancelledAt?.toISOString() ?? null,
@@ -402,6 +404,11 @@ async function createInvoiceForSubscription(
   const invoiceNumber = await createInvoiceNumber(tx, currentUser.schoolId, subscription.child.parent.fullName, issuedAt);
   const isFullyCoveredByMakeups = amountKopeks === 0;
 
+  const enrollment = await tx.trialTestJourney.findFirst({
+    where: { schoolId: currentUser.schoolId, billingConfirmedAt: { not: null }, trial: { convertedChildId: subscription.childId } },
+    select: { paymentDueAt: true }
+  });
+
   const invoice = await tx.invoice.create({
     data: {
       schoolId: currentUser.schoolId,
@@ -419,6 +426,7 @@ async function createInvoiceForSubscription(
       periodStart: subscription.periodStart,
       periodEnd: subscription.periodEnd,
       dueDate,
+      awaitingTrialSignature: Boolean(enrollment && !enrollment.paymentDueAt && !isFullyCoveredByMakeups),
       issuedAt,
       paidAt: isFullyCoveredByMakeups ? issuedAt : null,
       createdByUserId: currentUser.id
@@ -493,6 +501,8 @@ export async function markInvoicePaidManually(currentUser: CurrentUser, invoiceI
       },
       include: invoiceInclude
     });
+
+    if (invoice.awaitingTrialSignature) throw new Error("Счёт доступен к оплате после подписания документов.");
 
     if (invoice.status === "PAID") {
       throw new Error("Счёт уже оплачен.");
@@ -678,7 +688,8 @@ export async function ensureCurrentMonthSubscriptionForChild(
   tx: Prisma.TransactionClient,
   currentUser: CurrentUser,
   childId: string,
-  anchorDate = new Date()
+  anchorDate = new Date(),
+  invoiceDueDate?: Date
 ) {
   assertAdmin(currentUser);
 
@@ -727,7 +738,7 @@ export async function ensureCurrentMonthSubscriptionForChild(
     plannedLessonsCount,
     pricingMode: "BRANCH_TARIFF",
     paymentStatus: "NOT_INVOICED"
-  });
+  }, false, invoiceDueDate);
 }
 
 /** Reconcile bills after the month's lessons have been generated. Safe to run again. */
@@ -740,6 +751,7 @@ export async function ensureMonthlySubscriptionsForGroup(
   assertAdmin(currentUser);
   const monthStart = new Date(`${month}-01T00:00:00.000Z`);
   const monthEnd = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0));
+  const monthlyDueDate = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth(), 3));
   const prisma = getPrisma();
   const children = await prisma.child.findMany({
     where: {
@@ -792,11 +804,11 @@ export async function ensureMonthlySubscriptionsForGroup(
           if (existing.periodStart.getTime() !== monthStart.getTime() || existing.periodEnd.getTime() !== monthEnd.getTime() || existing.paymentStatus === "PAID") {
             return "partialSubscription" as const;
           }
-          await createInvoiceForSubscription(tx, currentUser, existing.id, defaultInvoiceDueDate(existing.periodStart));
+          await createInvoiceForSubscription(tx, currentUser, existing.id, monthlyDueDate);
           return "created" as const;
         }
 
-        const subscription = await ensureCurrentMonthSubscriptionForChild(tx, currentUser, child.id, monthStart);
+        const subscription = await ensureCurrentMonthSubscriptionForChild(tx, currentUser, child.id, monthStart, monthlyDueDate);
         return subscription ? "created" as const : "noLessons" as const;
       }, { timeout: 20_000 });
       if (outcome === "created") createdCount += 1;
@@ -903,7 +915,8 @@ async function createSubscriptionInTransaction(
   tx: Prisma.TransactionClient,
   currentUser: CurrentUser,
   input: SubscriptionCreationInput,
-  requirePreview = false
+  requirePreview = false,
+  invoiceDueDate = defaultInvoiceDueDate(input.periodStart)
 ) {
   if (isCalculatedPaymentStatus(input.paymentStatus)) {
     throw new Error(CALCULATED_PAYMENT_STATUS_MESSAGE);
@@ -1018,7 +1031,7 @@ async function createSubscriptionInTransaction(
     type: "SUBSCRIPTION_CREATED"
   });
 
-  await createInvoiceForSubscription(tx, currentUser, subscription.id, defaultInvoiceDueDate(input.periodStart));
+  await createInvoiceForSubscription(tx, currentUser, subscription.id, invoiceDueDate);
 
   const updatedSubscription = await tx.subscription.findUniqueOrThrow({
     where: { id: subscription.id },
@@ -1196,9 +1209,12 @@ export async function applyAttendanceBalanceEffect(
       id: true,
       fullName: true,
       cachedLessonBalance: true,
-      admissionStatus: true
+      admissionStatus: true,
+      convertedTrials: { where: { testJourney: { billingConfirmedAt: { not: null } } }, take: 1, select: { id: true } }
     }
   });
+
+  const continuingEnrollment = child.convertedTrials.length > 0;
 
   if (delta < 0 && record.status === "PRESENT" && child.admissionStatus === "NOT_ADMITTED") {
     throw new Error("Ребёнок не допущен к занятию.");
@@ -1206,11 +1222,7 @@ export async function applyAttendanceBalanceEffect(
 
   const nextLessonBalance = child.cachedLessonBalance + delta;
 
-  if (delta < 0 && nextLessonBalance < -1) {
-    throw new Error("Баланс занятий не может уйти ниже -1.");
-  }
-
-  const isCreditLesson = delta < 0 && record.status === "PRESENT" && canUseCreditLesson(child.cachedLessonBalance, child.admissionStatus);
+  const isCreditLesson = !continuingEnrollment && delta < 0 && record.status === "PRESENT" && canUseCreditLesson(child.cachedLessonBalance, child.admissionStatus);
   const transactionType = attendanceTransactionType(record.status, delta, isCreditLesson);
   const nextAdmissionStatus = isCreditLesson
     ? "CREDIT_LESSON_USED"
@@ -1290,152 +1302,50 @@ export async function applyAttendanceBalanceEffect(
 
 export async function runAdmissionStatusCheck(currentUser: CurrentUser, input: AdmissionStatusJobInput = {}) {
   assertAdmin(currentUser);
-
   const now = input.now ?? new Date();
-  const todayKey = dateToKey(now);
 
-  return getPrisma().$transaction(async (tx) => {
-    const adminUserId = await findAdminAssigneeUserId(tx, currentUser.schoolId);
+  return getPrisma().$transaction(async tx => {
     const children = await tx.child.findMany({
-      where: {
-        schoolId: currentUser.schoolId,
-        status: "ACTIVE",
-        cachedLessonBalance: { lte: -1 },
-        admissionStatus: { not: "NOT_ADMITTED" },
-        currentGroupId: { not: null }
-      },
-      select: {
-        id: true,
-        fullName: true,
-        currentGroupId: true,
-        attendancePlans: { select: { effectiveFrom: true, weekday: true } },
-        admissionStatus: true,
-        cachedLessonBalance: true,
-        currentGroup: { select: { id: true, name: true } }
-      }
+      where: { schoolId: currentUser.schoolId, status: "ACTIVE", admissionStatus: "NOT_ADMITTED" },
+      orderBy: { id: "asc" },
+      select: { id: true }
     });
-
     let updatedCount = 0;
-    let createdTaskCount = 0;
-
     for (const child of children) {
-      if (!child.currentGroupId) {
-        continue;
-      }
-
-      const latestSubscription = await tx.subscription.findFirst({
-        where: {
-          schoolId: currentUser.schoolId,
-          childId: child.id
-        },
-        orderBy: [{ periodEnd: "desc" }, { createdAt: "desc" }],
-        select: { id: true, paymentStatus: true }
+      await tx.$queryRaw`SELECT id FROM children WHERE id = ${child.id}::uuid FOR UPDATE`;
+      const latest = await tx.auditLog.findFirst({
+        where: { schoolId: currentUser.schoolId, action: "CHILD_ADMISSION_STATUS_UPDATED", entityType: "Child", entityId: child.id },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { newValue: true }
       });
+      const value = latest?.newValue;
+      // The former debt job recorded the subscription in the admission audit entry.
+      if (!value || typeof value !== "object" || Array.isArray(value) ||
+          value.admissionStatus !== "NOT_ADMITTED" || !("latestSubscriptionId" in value)) continue;
 
-      if (latestSubscription?.paymentStatus === "PAID") {
-        continue;
-      }
-
-      const latestCredit = await tx.lessonBalanceTransaction.findFirst({
-        where: {
-          schoolId: currentUser.schoolId,
-          childId: child.id,
-          type: "CREDIT_LESSON_USED",
-          lessonId: { not: null }
-        },
-        include: {
-          lesson: { select: { lessonDate: true, startTime: true } }
-        },
-        orderBy: { createdAt: "desc" }
+      const updated = await tx.child.updateMany({
+        where: { id: child.id, status: "ACTIVE", admissionStatus: "NOT_ADMITTED" },
+        data: { admissionStatus: "ADMITTED" }
       });
-
-      if (!latestCredit?.lesson) {
-        continue;
-      }
-
-      const possibleLessons = await tx.lesson.findMany({
-        where: {
-          schoolId: currentUser.schoolId,
-          groupId: child.currentGroupId,
-          status: { not: "CANCELLED" },
-          OR: [
-            { lessonDate: { gt: latestCredit.lesson.lessonDate } },
-            {
-              lessonDate: latestCredit.lesson.lessonDate,
-              startTime: { gt: latestCredit.lesson.startTime }
-            }
-          ]
-        },
-        orderBy: [{ lessonDate: "asc" }, { startTime: "asc" }],
-        select: { id: true, lessonDate: true, startTime: true },
-        take: 100
+      if (!updated.count) continue;
+      await closeTasksByCondition(tx, {
+        schoolId: currentUser.schoolId, actorUserId: currentUser.id,
+        where: { childId: child.id, type: "CHILD_NOT_ADMITTED" },
+        comment: "Посещение восстановлено. Просрочка оплаты не ограничивает допуск."
       });
-      const nextLesson = possibleLessons.find((lesson) => isLessonInChildPlan(child.attendancePlans, lesson.lessonDate));
-
-      if (!nextLesson || dateToKey(nextLesson.lessonDate) > todayKey) {
-        continue;
-      }
-
-      await tx.child.update({
-        where: { id: child.id },
-        data: { admissionStatus: "NOT_ADMITTED" }
-      });
-
-      const taskResult = await ensureTask(tx, {
-        schoolId: currentUser.schoolId,
-        type: "CHILD_NOT_ADMITTED",
-        priority: "CRITICAL",
-        assigneeUserId: adminUserId,
-        relatedEntityType: "Child",
-        relatedEntityId: child.id,
-        childId: child.id,
-        groupId: child.currentGroupId,
-        title: `Недопуск: ${child.fullName}`,
-        description: `${child.currentGroup?.name ?? "Группа"}, следующий урок ${dateToKey(nextLesson.lessonDate)} ${nextLesson.startTime}`
-      });
-
-      await writeAuditLog(
-        {
-          schoolId: currentUser.schoolId,
-          actorUserId: currentUser.id,
-          action: "CHILD_ADMISSION_STATUS_UPDATED",
-          entityType: "Child",
-          entityId: child.id,
-          oldValue: {
-            admissionStatus: child.admissionStatus,
-            cachedLessonBalance: child.cachedLessonBalance
-          },
-          newValue: {
-            admissionStatus: "NOT_ADMITTED",
-            latestSubscriptionId: latestSubscription?.id ?? null,
-            latestSubscriptionPaymentStatus: latestSubscription?.paymentStatus ?? null
-          }
-        },
-        tx
-      );
-
+      await writeAuditLog({
+        schoolId: currentUser.schoolId, actorUserId: currentUser.id, action: "CHILD_ADMISSION_STATUS_UPDATED",
+        entityType: "Child", entityId: child.id, oldValue: { admissionStatus: "NOT_ADMITTED" },
+        newValue: { admissionStatus: "ADMITTED" }, comment: "Снят прежний автоматический недопуск из-за оплаты."
+      }, tx);
       updatedCount += 1;
-      createdTaskCount += Number(taskResult.created);
     }
-
-    await writeAuditLog(
-      {
-        schoolId: currentUser.schoolId,
-        actorUserId: currentUser.id,
-        action: "ADMISSION_STATUS_CHECK_RUN",
-        entityType: "Child",
-        newValue: {
-          checkedCount: children.length,
-          updatedCount,
-          createdTaskCount,
-          now: now.toISOString()
-        }
-      },
-      tx
-    );
-
-    return { checkedCount: children.length, updatedCount, createdTaskCount };
-  });
+    await writeAuditLog({
+      schoolId: currentUser.schoolId, actorUserId: currentUser.id, action: "ADMISSION_STATUS_CHECK_RUN",
+      entityType: "Child", newValue: { checkedCount: children.length, updatedCount, createdTaskCount: 0, now: now.toISOString() }
+    }, tx);
+    return { checkedCount: children.length, updatedCount, createdTaskCount: 0 };
+  }, { timeout: 20_000 });
 }
 
 const subscriptionListInclude = {
