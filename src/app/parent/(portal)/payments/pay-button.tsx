@@ -45,12 +45,12 @@ export function PayButton({ invoiceId, expectedAmountKopeks, disabled = false }:
   }
 
   return (
-    <div className="grid min-w-[180px] gap-2">
-      <Button type="button" size="sm" onClick={onPay} disabled={disabled || isSubmitting || outdatedAmount === expectedAmountKopeks}>
+    <div className="grid min-w-0 gap-2 [overflow-wrap:anywhere]">
+      <Button type="button" className="w-full min-h-11 whitespace-normal" onClick={onPay} disabled={disabled || isSubmitting || outdatedAmount === expectedAmountKopeks}>
         {isSubmitting ? <Loader2 aria-hidden="true" className="animate-spin" size={14} /> : <QrCode aria-hidden="true" size={14} />}
         Оплатить через СБП
       </Button>
-      {message ? <span role="alert" className="text-xs font-semibold text-[var(--danger)]">{message}</span> : null}
+      {message ? <span role="alert" className="text-sm font-semibold text-[var(--danger)]">{message}</span> : null}
     </div>
   );
 }

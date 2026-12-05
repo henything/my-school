@@ -22,7 +22,7 @@ export default async function ParentChildPage({ params }: ParentChildPageProps) 
   const child = await getParentChildDetail(currentUser, id);
 
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-6 [overflow-wrap:anywhere] [&_.badge]:max-w-full [&_.badge]:whitespace-normal">
       <section>
         <p className="text-sm font-semibold uppercase text-[var(--accent-strong)]">{child.currentGroup?.name ?? "Без группы"}</p>
         <h1 className="mt-2 text-2xl font-bold">{child.fullName}</h1>
@@ -114,58 +114,34 @@ export default async function ParentChildPage({ params }: ParentChildPageProps) 
       <section className="grid gap-4 lg:grid-cols-2">
         <div className="panel">
           <PanelHeader icon={<History aria-hidden="true" size={18} />} title="История посещений" />
-          <div className="table-shell">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Дата</th>
-                  <th>Статус</th>
-                  <th>Занятие</th>
-                </tr>
-              </thead>
-              <tbody>
-                {child.attendance.map((record) => (
-                  <tr key={record.id}>
-                    <td>{formatDate(record.lessonDate)}</td>
-                    <td>
-                      <StatusBadge status={record.finalStatus ?? record.status} />
-                    </td>
-                    <td>
-                      {formatTimeRange(record.startTime, record.endTime)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {child.attendance.length === 0 ? <EmptyState text="Истории посещений пока нет." /> : null}
-          </div>
+          <ul className="grid gap-3 p-4 sm:p-5" aria-label="История посещений">
+            {child.attendance.map((record) => (
+              <li key={record.id} className="min-w-0 rounded-lg border border-[var(--line)] p-3">
+                <HistoryDetails fields={[
+                  ["Дата", formatDate(record.lessonDate)],
+                  ["Статус", <StatusBadge key="status" status={record.finalStatus ?? record.status} />],
+                  ["Занятие", formatTimeRange(record.startTime, record.endTime)]
+                ]} />
+              </li>
+            ))}
+          </ul>
+          {child.attendance.length === 0 ? <EmptyState text="Истории посещений пока нет." /> : null}
         </div>
 
         <div className="panel">
           <PanelHeader icon={<RefreshCcw aria-hidden="true" size={18} />} title="Переносы" />
-          <div className="table-shell">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Причина</th>
-                  <th>Статус</th>
-                  <th>Дата</th>
-                </tr>
-              </thead>
-              <tbody>
-                {child.makeups.map((makeup) => (
-                  <tr key={makeup.id}>
-                    <td>{labelForEnum(makeup.reason)}</td>
-                    <td>
-                      <StatusBadge status={makeup.status} />
-                    </td>
-                    <td>{makeup.assignedDate ? formatDate(makeup.assignedDate) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {child.makeups.length === 0 ? <EmptyState text="Переносов пока нет." /> : null}
-          </div>
+          <ul className="grid gap-3 p-4 sm:p-5" aria-label="Переносы">
+            {child.makeups.map((makeup) => (
+              <li key={makeup.id} className="min-w-0 rounded-lg border border-[var(--line)] p-3">
+                <HistoryDetails fields={[
+                  ["Причина", labelForEnum(makeup.reason)],
+                  ["Статус", <StatusBadge key="status" status={makeup.status} />],
+                  ["Дата", makeup.assignedDate ? formatDate(makeup.assignedDate) : "—"]
+                ]} />
+              </li>
+            ))}
+          </ul>
+          {child.makeups.length === 0 ? <EmptyState text="Переносов пока нет." /> : null}
         </div>
       </section>
 
@@ -209,4 +185,17 @@ function parentAdmissionLabel(status: string) {
 
 function formatKopeks(value: number) {
   return rubFormatter.format(value / 100);
+}
+
+function HistoryDetails({ fields }: { fields: [string, React.ReactNode][] }) {
+  return (
+    <dl className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 8rem), 1fr))" }}>
+      {fields.map(([label, value]) => (
+        <div key={label} className="min-w-0">
+          <dt className="text-xs font-semibold text-[var(--muted)]">{label}</dt>
+          <dd className="mt-1 text-sm">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
