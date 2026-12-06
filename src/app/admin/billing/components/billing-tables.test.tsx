@@ -23,7 +23,7 @@ it("shows the invoice after credits as the amount due beside the full subscripti
       paymentStatusComment: "Зачтено переносов: 5"
     }]}
     invoices={[{
-      id: "invoice-1",
+  id: "invoice-1",
       subscriptionId: "subscription-1",
       issuedAt: "2026-10-14T10:25:00.000Z",
       number: "Счёт 1",
@@ -31,6 +31,7 @@ it("shows the invoice after credits as the amount due beside the full subscripti
       parent: { fullName: "Тестовый родитель", phone: null },
       amountKopeks: 135000,
       paidAmountKopeks: 0,
+      isOverdue: false,
       dueDate: "2026-10-21",
       status: "ISSUED"
     }]}

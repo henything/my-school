@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Baby,
+  Bell,
   BarChart3,
   CalendarDays,
   CreditCard,
@@ -98,6 +99,10 @@ export function AppShell({ user, area, children }: AppShellProps) {
               <Plane aria-hidden="true" size={16} />
               Отпуск
             </Link>
+            <Link href="/parent/notifications" {...navLinkProps("/parent/notifications")}>
+              <Bell aria-hidden="true" size={16} />
+              Уведомления
+            </Link>
             <Link href="/parent/payments" {...navLinkProps("/parent/payments")}>
               <CreditCard aria-hidden="true" size={16} />
               Оплаты
@@ -132,6 +137,10 @@ export function AppShell({ user, area, children }: AppShellProps) {
             <Link href="/admin/billing" {...navLinkProps("/admin/billing")}>
               <WalletCards aria-hidden="true" size={16} />
               Балансы
+            </Link>
+            <Link href="/admin/notifications" {...navLinkProps("/admin/notifications")}>
+              <Bell aria-hidden="true" size={16} />
+              Уведомления
             </Link>
             <Link href="/admin/operations" {...navLinkProps("/admin/operations")}>
               <ListChecks aria-hidden="true" size={16} />

@@ -1,3 +1,4 @@
+import { getInvoiceState } from "@/lib/invoice-state";
 import type { InvoiceStatus, PaymentRecordStatus } from "@/generated/prisma/enums";
 import type { Prisma } from "@/generated/prisma/client";
 import type { CurrentUser } from "@/server/auth/current-user";
@@ -370,7 +371,7 @@ function serializeInvoiceSummary(invoice: {
   return {
     id: invoice.id,
     number: invoice.number,
-    status: invoice.status,
+    ...getInvoiceState(invoice),
     amountKopeks: invoice.amountKopeks,
     manualAdjustmentKopeks: invoice.manualAdjustmentKopeks ?? 0,
     amountBeforeDiscountKopeks: invoice.amountBeforeDiscountKopeks ?? null,

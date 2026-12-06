@@ -3,6 +3,7 @@ import { resolveBranchTariff } from "./branch-tariff-service";
 import { PricingConflict } from "./branch-tariff-rules";
 import { manualBalanceAdjustmentSchema } from "./schemas";
 import { benefitMonth, benefitPricing } from "./benefit-pricing";
+import { getInvoiceState } from "@/lib/invoice-state";
 import type {
   AdmissionStatus,
   BalanceTransactionType,
@@ -222,7 +223,7 @@ export function serializeInvoice(invoice: InvoiceRecord) {
     childId: invoice.childId,
     subscriptionId: invoice.subscriptionId,
     number: invoice.number,
-    status: invoice.status,
+    ...getInvoiceState(invoice),
     amountKopeks: invoice.amountKopeks,
     manualAdjustmentKopeks: invoice.manualAdjustmentKopeks,
     amountBeforeDiscountKopeks: invoice.amountBeforeDiscountKopeks,
