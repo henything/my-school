@@ -1,0 +1,10 @@
+[Unit]
+Description=Process school notifications once per minute without overlapping workers
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+Unit=azbuka-notifications.service
+
+[Install]
+WantedBy=timers.target

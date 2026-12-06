@@ -241,6 +241,7 @@ set -Eeuo pipefail
 APP_USER=$(stat -c %U "$(readlink -f "$APP_DIR")")
 cd "$APP_DIR"
 sudo -u "$APP_USER" env CI=true HOME="$APP_DIR" PATH=/opt/node-v24/bin:/usr/local/bin:/usr/bin:/bin pnpm exec prisma migrate deploy
+sudo -u "$APP_USER" env CI=true HOME="$APP_DIR" PATH=/opt/node-v24/bin:/usr/local/bin:/usr/bin:/bin pnpm notifications:sync-contacts
 azbuka-dvizheniya-restart
 REMOTE
 }
@@ -280,6 +281,21 @@ install -m 0644 "$APP_DIR/scripts/systemd/azbuka-fdoc-backup.timer" /etc/systemd
 systemctl daemon-reload
 systemctl enable --now azbuka-fdoc-backup.timer
 systemctl is-active --quiet azbuka-fdoc-backup.timer
+REMOTE
+}
+
+install_notifications_timer() {
+  log "Installing notification worker timer (delivery flags unchanged)"
+  ssh_prod "APP_DIR='$APP_DIR' bash -s" <<'REMOTE'
+set -Eeuo pipefail
+APP_USER=$(stat -c %U "$(readlink -f "$APP_DIR")")
+sed -e "s|@APP_USER@|$APP_USER|g" -e "s|@APP_DIR@|$APP_DIR|g" \
+  "$APP_DIR/scripts/systemd/azbuka-notifications.service" \
+  > /etc/systemd/system/azbuka-notifications.service
+install -m 0644 "$APP_DIR/scripts/systemd/azbuka-notifications.timer" /etc/systemd/system/azbuka-notifications.timer
+systemctl daemon-reload
+systemctl enable --now azbuka-notifications.timer
+systemctl is-active --quiet azbuka-notifications.timer
 REMOTE
 }
 
@@ -341,6 +357,7 @@ if [ "$RUN_MIGRATE_RESTART" -eq 1 ]; then
   migrate_and_restart
   install_monthly_timer
   install_fdoc_timer
+  install_notifications_timer
 fi
 
 status_check

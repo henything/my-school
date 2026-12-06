@@ -42,6 +42,7 @@ type Invoice = {
   parent: { fullName: string | null; phone: string | null };
   amountKopeks: number;
   paidAmountKopeks: number;
+  isOverdue: boolean;
   dueDate: string;
   awaitingTrialSignature?: boolean;
   paymentDeadlineAt?: string | null;
@@ -133,10 +134,10 @@ export function BillingTables({ childRows, subscriptions, invoices, payments, tr
   const filteredInvoices = useMemo(
     () =>
       invoices.filter((invoice) => {
-        const matchesStatus = statusFilter === "ALL" || invoice.status === statusFilter;
+        const matchesStatus = statusFilter === "ALL" || (statusFilter === "OVERDUE" ? invoice.isOverdue : invoice.status === statusFilter);
         const matchesQuery =
           normalizedQuery.length === 0 ||
-          normalize(`${invoice.number} ${invoice.child.fullName} ${invoice.parent.fullName ?? ""} ${invoice.parent.phone ?? ""} ${labelsForSearch(invoice.status)}`).includes(normalizedQuery);
+          normalize(`${invoice.number} ${invoice.child.fullName} ${invoice.parent.fullName ?? ""} ${invoice.parent.phone ?? ""} ${labelsForSearch(invoice.status)} ${invoice.isOverdue ? "Просрочен" : ""}`).includes(normalizedQuery);
 
         return matchesStatus && matchesQuery;
       }),
@@ -171,7 +172,7 @@ export function BillingTables({ childRows, subscriptions, invoices, payments, tr
 
   const debtChildren = childRows.filter((child) => child.cachedLessonBalance < 0);
   const notAdmittedChildren = childRows.filter((child) => child.admissionStatus === "NOT_ADMITTED");
-  const overdueInvoices = invoices.filter((invoice) => invoice.status === "OVERDUE" || invoice.status === "NOT_PAID");
+  const overdueInvoices = invoices.filter((invoice) => invoice.isOverdue);
   const attentionChildren = childRows.filter((child) => child.cachedLessonBalance < 0 || child.admissionStatus !== "ADMITTED").slice(0, 6);
 
   return (
@@ -329,11 +330,11 @@ export function BillingTables({ childRows, subscriptions, invoices, payments, tr
           </thead>
           <tbody>
             {filteredInvoices.map((invoice) => (
-              <tr key={invoice.id} className={invoice.status === "OVERDUE" || invoice.status === "NOT_PAID" ? "bg-[var(--red-soft)]" : undefined}>
+              <tr key={invoice.id}>
                 <td className="font-semibold">{invoice.number}</td>
                 <td>{invoice.child.fullName}</td>
                 <td>
-                  <div>{invoice.parent.fullName ?? "-"}</div>
+                  {invoice.parent.fullName ?? "Родитель"}
                   {invoice.parent.phone ? <div className="text-xs text-[var(--muted)]">{invoice.parent.phone}</div> : null}
                 </td>
                 <td className="font-semibold">{formatKopeks(invoice.amountKopeks)}<BenefitBreakdown invoice={invoice} /></td>

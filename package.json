@@ -1,6 +1,6 @@
 {
   "name": "azbuka-dvizheniya",
-  "version": "0.4.1.0",
+  "version": "0.4.2.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.5.1",
@@ -15,6 +15,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:payments:integration": "node scripts/test-payments-integration.mjs",
+    "notifications:work": "tsx scripts/notification-worker.ts",
+    "notifications:sync-contacts": "tsx scripts/sync-notification-contacts.ts",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "deploy:prod": "scripts/deploy-prod.sh",
@@ -27,6 +29,7 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:seed": "prisma db seed",
+    "db:seed:notifications": "tsx scripts/seed-notification-demo.ts",
     "db:studio": "prisma studio"
   },
   "dependencies": {

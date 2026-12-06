@@ -1,3 +1,4 @@
+import { invalidateVkSource } from "@/server/notifications/contact-sync";
 import { writeAuditLog } from "@/server/audit/audit-service";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { getPrisma } from "@/server/db/prisma";
@@ -90,6 +91,8 @@ export async function updateParent(currentUser: CurrentUser, parentId: string, i
       include: { _count: { select: { children: true } } }
     });
 
+    await invalidateVkSource(tx, currentUser.schoolId, parent.id, existing.vkProfileUrl, parent.vkProfileUrl);
+
     await writeAuditLog(
       {
         schoolId: currentUser.schoolId,
@@ -112,5 +115,5 @@ export async function updateParent(currentUser: CurrentUser, parentId: string, i
     );
 
     return serializeParent(parent);
-  });
+  }, { timeout: 30000 });
 }

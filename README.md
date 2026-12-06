@@ -8,7 +8,7 @@ The product goal for MVP v1 is to replace scattered Excel/chat operations with o
 - schedule and lessons;
 - coach attendance workflow;
 - subscriptions, lesson balances, makeups, debt and admission status;
-- internal tasks instead of external notifications;
+- internal tasks and optional VK payment reminders;
 - audit log for critical actions;
 - safe initial Excel import.
 
@@ -179,6 +179,19 @@ pnpm build
 
 ## Payments
 
+Invoice overdue state is calculated from the unpaid remainder and the due date,
+including the whole due day in Europe/Moscow when no exact deadline is set.
+`paymentDeadlineAt` takes precedence (including the 48-hour post-signing window);
+invoices awaiting trial signatures cannot generate reminders. Partial payment remains visible
+separately from overdue state in admin and parent invoice views.
+
+Admins can save school reminder settings at `/admin/notifications`.
+Defaults: disabled, first overdue day, 11:00 Moscow, a three-day repeat interval,
+two reminders, then an admin task. Manual previews, confirmed VK bindings, a
+PostgreSQL delivery queue, delivery history and a parent notification page are included.
+See `15_NOTIFICATION_REQUIREMENTS_RU.md`.
+The disposable-database integration runner below also checks reminder settings.
+
 New online invoice payments use SBP through YooKassa (`payment_method_data.type = sbp`).
 Enable SBP for the shop and configure the existing YooKassa credentials before launch.
 Previously issued checkout links continue to be processed normally.
@@ -220,3 +233,75 @@ pnpm prod:health
 ```
 
 `pnpm db:push` and the login flow require a reachable PostgreSQL database.
+
+## VK reminder worker
+
+Configure `VK_ACCESS_TOKEN`, `VK_GROUP_ID`, `VK_SCHOOL_ID` and `APP_BASE_URL` on the server.
+Delivery stays off unless `NOTIFICATIONS_DELIVERY_ENABLED=true`. School automation is a
+separate setting; existing debts dated before enabling it require a manual preview.
+Do not enable real delivery before local acceptance and a test to an approved recipient.
+
+Deployment installs and enables `azbuka-notifications.timer`. Its non-overlapping
+oneshot worker runs `pnpm notifications:work` 60 seconds after the previous run
+finishes. Existing delivery flags are preserved. Each pass plans reminders and
+processes up to two deliveries. Alternatively, POST to
+`/api/jobs/notifications` with `Authorization: Bearer <CRON_SECRET>` from a trusted scheduler.
+Use only one scheduler entry point.
+
+Admin controls: `/admin/notifications`; parents: `/parent/notifications`.
+Retries preserve the message and VK random_id. Provider acceptance is recorded as
+«Отправлено», not proof of receipt or reading. The worker requires active parent access
+because its payment link leads to the authenticated parent portal.
+
+## Local notification demo data
+
+Run `pnpm db:seed:notifications` against local PostgreSQL with real notification
+delivery disabled. It creates a separate demo school, test logins, six families,
+ten invoices and seven clearly marked simulated delivery records. Credentials
+and scenario IDs are saved privately in `.local-backups/notification-demo.json`.
+Existing application data is preserved; rerunning the command reuses the demo
+without resetting changes made during acceptance testing. No VK messages are sent.
+
+## Synchronizing existing VK links
+
+`Parent.vkProfileUrl` is the shared source for contact directories and reminder recipients.
+Saved links are shown immediately in notification cards, even before permanent
+IDs are resolved. No copying or second entry is needed for existing or new parents.
+The deploy script runs `pnpm notifications:sync-contacts` after migrations and
+before restart to process every saved source for the configured VK school. It
+never plans or sends messages and runs with delivery disabled. Per-profile errors
+stay visible on parents and do not stop deployment; database failures do.
+
+Notification pages automatically process new/stale sources on opening, when their
+source list changes, and once per minute while open. Automatic requests use pages
+of 3; checked sources are cached for 10 minutes. The worker also syncs up to 10
+stale/new sources per pass, including parents without overdue invoices. The
+**Проверить привязки сейчас** button remains an optional forced refresh.
+
+Numeric IDs are cached with a normalized source key; unchanged vanity addresses
+keep their original permanent ID. Changed/removed links invalidate pending sends.
+Conflicts, duplicates and invalid/non-user URLs are displayed for review.
+VK send permission remains a separate requirement. See `15_NOTIFICATION_REQUIREMENTS_RU.md`.
+
+Archived and merged parents are excluded from synchronization and delivery.
+Synchronization releases their VK bindings and cancels pending messages, allowing
+an active parent card to use the same profile after a merge.
+
+### Notification controls and delivery log
+
+At `/admin/notifications`, **Настройка → Настроить уведомления** opens the school
+rules in a modal. Admins choose whether the initial delay counts from issuance
+(`Invoice.issuedAt`) or the payment deadline, as well as Moscow send time,
+repeat interval, invoice reminder limit and the follow-up admin task. Reminders
+always require an overdue unpaid balance, even when counting from issuance.
+Changing rules cancels waiting automatic messages and replans using a new rules
+version. Manual messages are retained.
+
+The delivery log is a table of the latest 50 records with parent/invoice search,
+status filtering, send times, channel, system/admin origin, attempts and failure/cancellation
+reasons. Successful rows show a dash for the reason; unsuccessful rows are highlighted
+red. Message text and creation timestamps are omitted. VK permission failures explain
+that admins should check the parent's profile link and permission for community messages.
+Blocked automatic planning is logged as `SKIPPED` once per family/day;
+fixing a contact can resume planning that day. Invoice tables no longer expose
+reminder controls or overdue row highlighting.

@@ -281,6 +281,9 @@ model School {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  notificationContacts      NotificationContact[]
+  notifications             NotificationDelivery[]
+  notificationSettings      NotificationSettings?
   users                     User[]
   adminProfiles             AdminProfile[]
   coachProfiles             CoachProfile[]
@@ -450,6 +453,8 @@ model Parent {
   fullName     String?  @map("full_name")
   phone        String?
   vkProfileUrl String?  @map("vk_profile_url")
+  vkSyncError String? @map("vk_sync_error")
+  vkSyncAttemptedAt DateTime? @map("vk_sync_attempted_at")
   comment      String?
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
@@ -466,6 +471,8 @@ model Parent {
   billingAdjustments BillingAdjustment[]
   mergedInto Parent? @relation("ParentMerge", fields: [mergedIntoParentId], references: [id], onDelete: Restrict)
   mergedSources Parent[] @relation("ParentMerge")
+  notificationContact NotificationContact?
+  notifications NotificationDelivery[]
 
   @@index([schoolId])
   @@index([phone])
@@ -1100,6 +1107,7 @@ model Invoice {
   child        Child            @relation(fields: [childId], references: [id], onDelete: Restrict)
   subscription Subscription?    @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   createdBy    User             @relation("InvoiceCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  reminderItems NotificationItem[]
   attempts     PaymentAttempt[]
   payments     Payment[]
   sourceBillingAdjustments BillingAdjustment[]
@@ -1454,4 +1462,91 @@ model BillingCorrectionOperation {
   @@index([childId, createdAt])
   @@index([invoiceId, createdAt])
   @@map("billing_correction_operations")
+}
+
+model NotificationSettings {
+  schoolId                  String   @id @map("school_id") @db.Uuid
+  automationStartsAt        DateTime? @map("automation_starts_at")
+  enabled                   Boolean  @default(false)
+  firstReminderBasis        String   @default("OVERDUE") @map("first_reminder_basis")
+  firstReminderDays         Int      @default(1) @map("first_reminder_days")
+  sendTime                  String   @default("11:00") @map("send_time")
+  repeatAfterDays           Int      @default(3) @map("repeat_after_days")
+  maxReminders              Int      @default(2) @map("max_reminders")
+  createAdminTaskAfterLimit Boolean  @default(true) @map("create_admin_task_after_limit")
+  createdAt                 DateTime @default(now()) @map("created_at")
+  updatedAt                 DateTime @updatedAt @map("updated_at")
+  school                    School   @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+
+  @@map("notification_settings")
+}
+
+enum NotificationStatus {
+  SKIPPED
+  PREVIEW
+  QUEUED
+  PROCESSING
+  RETRY
+  SENT
+  FAILED
+  CANCELLED
+}
+
+model NotificationContact {
+  id           String @id @default(uuid()) @db.Uuid
+  schoolId     String @map("school_id") @db.Uuid
+  parentId     String @unique @map("parent_id") @db.Uuid
+  vkUserId     String @map("vk_user_id")
+  sourceProfileKey String? @map("source_profile_key")
+  confirmedAt  DateTime @map("confirmed_at")
+  permission   String @default("UNKNOWN")
+  checkedAt    DateTime? @map("checked_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  school       School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  parent       Parent @relation(fields: [parentId], references: [id], onDelete: Restrict)
+
+  @@unique([schoolId, vkUserId])
+  @@map("notification_contacts")
+}
+
+model NotificationDelivery {
+  id            String @id @default(uuid()) @db.Uuid
+  schoolId      String @map("school_id") @db.Uuid
+  parentId      String @map("parent_id") @db.Uuid
+  status        NotificationStatus @default(PREVIEW)
+  automatic     Boolean @default(false)
+  dedupeKey     String @unique @map("dedupe_key")
+  randomId      Int @unique @default(autoincrement()) @map("random_id")
+  vkUserId      String @map("vk_user_id")
+  vkGroupId     String @map("vk_group_id")
+  message       String
+  paymentUrl    String @map("payment_url")
+  snapshotHash  String @map("snapshot_hash")
+  attempts      Int @default(0)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at")
+  lockedUntil   DateTime? @map("locked_until")
+  expiresAt     DateTime @map("expires_at")
+  sentAt        DateTime? @map("sent_at")
+  providerId    String? @map("provider_id")
+  error         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  school        School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  parent        Parent @relation(fields: [parentId], references: [id], onDelete: Restrict)
+  items         NotificationItem[]
+
+  @@index([schoolId, status, nextAttemptAt])
+  @@index([parentId, sentAt])
+  @@map("notification_deliveries")
+}
+
+model NotificationItem {
+  deliveryId String @map("delivery_id") @db.Uuid
+  invoiceId  String @map("invoice_id") @db.Uuid
+  delivery NotificationDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@id([deliveryId, invoiceId])
+  @@index([invoiceId])
+  @@map("notification_items")
 }
