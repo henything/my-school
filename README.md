@@ -276,7 +276,7 @@ Notification pages automatically process new/stale sources on opening, when thei
 source list changes, and once per minute while open. Automatic requests use pages
 of 3; checked sources are cached for 10 minutes. The worker also syncs up to 10
 stale/new sources per pass, including parents without overdue invoices. The
-**Проверить привязки сейчас** button remains an optional forced refresh.
+permission check is available in each parent card; the overview has no bulk-check button. Parents with overdue unpaid invoices appear first, with alphabetical ordering within each group.
 
 Numeric IDs are cached with a normalized source key; unchanged vanity addresses
 keep their original permanent ID. Changed/removed links invalidate pending sends.
