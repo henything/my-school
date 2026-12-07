@@ -267,6 +267,11 @@ without resetting changes made during acceptance testing. No VK messages are sen
 `Parent.vkProfileUrl` is the shared source for contact directories and reminder recipients.
 Saved links are shown immediately in notification cards, even before permanent
 IDs are resolved. No copying or second entry is needed for existing or new parents.
+The parent card has one **Изменить ссылку** dialog with one field and Save/Cancel.
+Saving updates the shared parent URL, resolves its permanent ID and refreshes the
+permission; numeric/manual binding forms are hidden from the UI. Explicit saves
+can replace legacy manual recipients, while unattended refreshes retain their
+conflict checks. Duplicate active owners remain blocked.
 The deploy script runs `pnpm notifications:sync-contacts` after migrations and
 before restart to process every saved source for the configured VK school. It
 never plans or sends messages and runs with delivery disabled. Per-profile errors

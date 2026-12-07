@@ -20,9 +20,10 @@ export async function invalidateVkSource(tx: Prisma.TransactionClient, schoolId:
 
 export type ContactSyncResult = { parentId: string; status: "SYNCED" | "SKIPPED" | "ERROR"; error?: string; permission?: string };
 
-export async function syncParentVkContact(schoolId: string, parentId: string, actorUserId?: string): Promise<ContactSyncResult> {
+export async function syncParentVkContact(schoolId: string, parentId: string, actorUserId?: string, options: { allowManualRebind?: false } | { allowManualRebind: true; expectedProfileUrl: string | null } = {}): Promise<ContactSyncResult> {
   const db = getPrisma();
   const initial = await db.parent.findFirstOrThrow({ where: { id: parentId, schoolId }, include: { notificationContact: true } });
+  if (options.allowManualRebind && initial.vkProfileUrl !== options.expectedProfileUrl) return { parentId, status: "SKIPPED", error: "Данные изменились. Проверьте актуальную ссылку и повторите сохранение." };
   let key: string | null = null;
   let resolvedId: string | null = null;
   let permission = "UNKNOWN";
@@ -61,7 +62,7 @@ export async function syncParentVkContact(schoolId: string, parentId: string, ac
     if (resolvedId && !failure) {
       const duplicate = await tx.notificationContact.findFirst({ where: { schoolId, vkUserId: resolvedId, parentId: { not: parentId } } });
       if (duplicate) failure = "Этот профиль VK уже связан с другим родителем. Проверьте карточки.";
-      if (previous && !previous.sourceProfileKey && previous.vkUserId !== resolvedId) failure = "Ссылка ведёт на другой профиль, чем ручная привязка. Подтвердите новый профиль в ручной привязке.";
+      if (previous && !previous.sourceProfileKey && previous.vkUserId !== resolvedId && !options.allowManualRebind) failure = "Ссылка ведёт на другой профиль, чем сохранённая привязка. Проверьте адрес через «Изменить ссылку».";
     }
     if (failure || !resolvedId) {
       const error = failure ?? "Не удалось определить ID VK.";
