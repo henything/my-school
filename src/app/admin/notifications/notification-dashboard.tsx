@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { notificationAction, ReminderButton } from "@/components/reminder-button";
@@ -79,68 +79,64 @@ export function permissionLabel(permission: string) { return ({ UNKNOWN: "нуж
 
 export function NotificationContactForm({ parent }: { parent: Overview["parents"][number] }) {
   const router = useRouter();
-  const [vkUserId, setVkUserId] = useState(parent.contact?.vkUserId ?? parent.vkProfileUrl?.match(/\/id(\d+)/)?.[1] ?? "");
-  const [confirmed, setConfirmed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  async function action(verify: boolean) {
-    setBusy(true); setMessage(""); setError("");
-    try {
-      const result = await notificationAction(verify ? { action: "verify", parentId: parent.id } : { action: "contact", parentId: parent.id, vkUserId, identityConfirmed: confirmed });
-      setMessage(verify ? result.allowed ? "Сообщения разрешены." : "Родитель запретил сообщения сообщества." : "Привязка сохранена. Проверьте разрешение на сообщения.");
-      if (!verify) setConfirmed(false);
-      router.refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось сохранить привязку."); }
-    finally { setBusy(false); }
-  }
-  async function resolve() {
-    setBusy(true); setError(""); setMessage("");
-    try { const result = await notificationAction({ action: "resolve", parentId: parent.id }); setVkUserId(result.vkUserId); setConfirmed(false); setMessage("ID найден. Проверьте владельца профиля перед сохранением."); }
-    catch (e) { setError(e instanceof Error ? e.message : "Не удалось определить ID."); }
-    finally { setBusy(false); }
-  }
-  return <section className="panel grid gap-4 p-5">
-    <h2 className="text-lg font-bold">Привязка VK</h2>
-    <VkSourceSyncForm key={parent.vkProfileUrl ?? ""} parent={parent} />
-    <p className="text-sm">Текущая привязка: {parent.contact ? `${parent.contact.vkUserId} · ${permissionLabel(parent.contact.permission)}` : "не задана"}</p>
-    {parent.vkSyncAttemptedAt ? <p className="text-xs text-[var(--muted)]">Последняя синхронизация: {formatDateTime(parent.vkSyncAttemptedAt)}</p> : null}
-    {parent.vkSyncError ? <p className="text-sm text-[var(--danger)]">{parent.vkSyncError}</p> : null}
-    <div><Button type="button" variant="secondary" disabled={busy || (!parent.contact && !parent.vkProfileUrl)} onClick={() => action(true)}>Проверить разрешение VK</Button></div>
-    {message ? <p role="status" className="text-sm">{message}</p> : null}{error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
-    <details><summary className="cursor-pointer text-sm font-bold">Ручная привязка</summary>
-    <form className="mt-4 grid gap-4" onSubmit={e => { e.preventDefault(); void action(false); }}>
-    {parent.vkProfileUrl ? <div><Button type="button" variant="secondary" size="sm" disabled={busy} onClick={resolve}>Найти ID по ссылке VK</Button></div> : null}
-    <label className="grid gap-2 text-sm font-semibold">Числовой ID личного профиля VK<input className="field" inputMode="numeric" pattern="[1-9][0-9]{0,11}" required value={vkUserId} onChange={e => { setVkUserId(e.target.value); setConfirmed(false); }} disabled={busy} /></label>
-    <label className="flex items-start gap-3 text-sm"><input className="mt-1" type="checkbox" required checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={busy} />Я проверил диалог сообщества: этот профиль принадлежит указанному родителю.</label>
-    <p className="text-xs text-[var(--muted)]">Изменение привязки отменит ожидающие напоминания. Совпадение имени само по себе не подтверждает личность.</p>
-    <div><Button disabled={busy || !confirmed}>Сохранить привязку</Button></div>
-    </form></details>
-  </section>;
-}
-
-function VkSourceSyncForm({ parent }: { parent: Overview["parents"][number] }) {
-  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
   const [url, setUrl] = useState(parent.vkProfileUrl ?? "");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState<"save" | "verify" | null>(null);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  async function synchronize(save: boolean) {
-    setBusy(true); setMessage(""); setError("");
-    try {
-      const result = await notificationAction(save ? { action: "saveSource", parentId: parent.id, vkProfileUrl: url } : { action: "sync", parentId: parent.id });
-      if (result.status === "ERROR") throw new Error(result.error);
-      setMessage(result.status === "SYNCED" ? `Профиль синхронизирован: ${permissionLabel(result.permission)}.` : "Сохранено. Ссылки для синхронизации нет либо запись изменилась.");
-      router.refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось синхронизировать VK."); router.refresh(); }
-    finally { setBusy(false); }
-  }
+  const [dialogError, setDialogError] = useState("");
+  const busy = pending !== null;
   const href = vkProfileHref(parent.vkProfileUrl);
-  return <form className="grid gap-3" onSubmit={e => { e.preventDefault(); void synchronize(true); }}>
-    <p className="text-sm text-[var(--muted)]">Это та же ссылка, что в карточке родителя. Повторно вводить её при просрочке не нужно.</p>
-    {href ? <a href={href} target="_blank" rel="noreferrer" className="text-sm underline">Открыть сохранённый профиль VK</a> : null}
-    <label className="grid gap-2 text-sm font-semibold">Ссылка VK из карточки родителя<input className="field" value={url} onChange={e => setUrl(e.target.value)} disabled={busy} placeholder="https://vk.ru/имя или @имя" /></label>
-    <div className="flex flex-wrap gap-3"><Button disabled={busy}>Сохранить ссылку и синхронизировать</Button><Button type="button" variant="secondary" disabled={busy || !parent.vkProfileUrl} onClick={() => synchronize(false)}>Синхронизировать сохранённую ссылку</Button></div>
-    {message ? <p role="status" className="text-sm">{message}</p> : null}{error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
-  </form>;
+  function edit() {
+    setUrl(parent.vkProfileUrl ?? ""); setDialogError(""); setNotice(""); setError("");
+    dialog.current?.showModal();
+  }
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const nextUrl = url.trim();
+    if (!nextUrl) { setDialogError("Введите ссылку на профиль VK."); return; }
+    setPending("save"); setDialogError(""); setNotice(""); setError("");
+    try {
+      const result = await notificationAction({ action: "saveSource", parentId: parent.id, vkProfileUrl: nextUrl });
+      setNotice(result.status === "SKIPPED" ? result.error ?? "Данные изменились. Проверьте актуальную ссылку." : result.status === "ERROR" ? "Ссылка сохранена, но привязку пока не удалось проверить." : "Ссылка обновлена.");
+      dialog.current?.close(); router.refresh();
+    } catch (e) { setDialogError(e instanceof Error ? e.message : "Не удалось сохранить ссылку."); }
+    finally { setPending(null); }
+  }
+  async function verify() {
+    setPending("verify"); setNotice(""); setError("");
+    try {
+      const result = await notificationAction({ action: "verify", parentId: parent.id });
+      setNotice(result.allowed ? "Сообщения разрешены." : "Сообщения от сообщества пока не разрешены.");
+      router.refresh();
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось проверить разрешение VK."); }
+    finally { setPending(null); }
+  }
+  return <section className="panel grid gap-3 p-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="text-lg font-bold">Привязка VK</h2>
+      <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={edit}>Изменить ссылку</Button>
+    </div>
+    {href ? <a href={href} target="_blank" rel="noreferrer" className="break-all text-sm underline">{parent.vkProfileUrl}</a>
+      : <p className="break-all text-sm text-[var(--muted)]">{parent.vkProfileUrl || "Ссылка VK не указана."}</p>}
+    {parent.vkSyncError ? <p role="alert" className="text-sm text-[var(--danger)]">{parent.vkSyncError}</p>
+      : parent.contact ? <p className="text-sm">{permissionLabel(parent.contact.permission)}</p>
+      : parent.vkProfileUrl ? <p className="text-sm text-[var(--muted)]">Привязка ещё не проверена.</p> : null}
+    {parent.vkProfileUrl || parent.contact ? <div><Button type="button" variant="secondary" size="sm" disabled={busy} onClick={verify}>{pending === "verify" ? "Проверяем…" : "Проверить разрешение VK"}</Button></div> : null}
+    {notice ? <p role="status" className="text-sm">{notice}</p> : null}
+    {error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
+    <dialog ref={dialog} onCancel={e => { if (pending === "save") e.preventDefault(); }} aria-labelledby={"vk-link-title-" + parent.id} className="m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-lg bg-white p-5 backdrop:bg-black/40">
+      <form className="grid gap-4" onSubmit={save}>
+        <h2 id={"vk-link-title-" + parent.id} className="text-xl font-bold">Изменить ссылку VK</h2>
+        <label className="grid gap-2 text-sm font-semibold">Ссылка на профиль VK
+          <input className="field" inputMode="url" autoFocus autoComplete="off" required value={url} onChange={e => { setUrl(e.target.value); setDialogError(""); }} disabled={pending === "save"} placeholder="https://vk.ru/имя или @имя" />
+        </label>
+        {dialogError ? <p role="alert" className="text-sm text-[var(--danger)]">{dialogError}</p> : null}
+        <div className="flex flex-wrap gap-3">
+          <Button type="submit" disabled={pending === "save"}>{pending === "save" ? "Сохраняем…" : "Сохранить"}</Button>
+          <Button type="button" variant="secondary" disabled={pending === "save"} onClick={() => dialog.current?.close()}>Отмена</Button>
+        </div>
+      </form>
+    </dialog>
+  </section>;
 }

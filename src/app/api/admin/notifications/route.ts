@@ -48,7 +48,7 @@ export async function POST(request: Request) {
       case "saveSource": {
         vkProfileKey(input.vkProfileUrl);
         await updateParent(current.user, input.parentId, { vkProfileUrl: input.vkProfileUrl || null });
-        return NextResponse.json(await syncParentVkContact(current.user.schoolId, input.parentId, current.user.id));
+        return NextResponse.json({ ...await syncParentVkContact(current.user.schoolId, input.parentId, current.user.id, { allowManualRebind: true, expectedProfileUrl: input.vkProfileUrl || null }), vkProfileUrl: input.vkProfileUrl || null });
       }
     }
   } catch (error) { return jsonError(errorMessage(error), 400); }

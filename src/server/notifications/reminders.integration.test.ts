@@ -341,6 +341,13 @@ describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("VK reminders with PostgreSQ
     expect((await syncParentVkContact(f.schoolId, f.parent.id)).status).toBe("ERROR");
     expect((await db().notificationContact.findUniqueOrThrow({ where: { parentId: f.parent.id } }))).toMatchObject({ vkUserId: "12345", permission: "UNKNOWN" });
     expect((await db().parent.findUniqueOrThrow({ where: { id: f.parent.id } })).vkSyncError).toContain("другой профиль");
+    expect((await syncParentVkContact(f.schoolId, f.parent.id, f.admin.id, { allowManualRebind: true, expectedProfileUrl: "https://vk.ru/id67890" })).status).toBe("SYNCED");
+    expect((await db().notificationContact.findUniqueOrThrow({ where: { parentId: f.parent.id } })).vkUserId).toBe("67890");
+    // Explicit editing still cannot steal a profile assigned to another parent.
+    await updateParent(f.admin, f.parent.id, { vkProfileUrl: "https://vk.ru/id12345" });
+    await syncParentVkContact(f.schoolId, second.id);
+    expect((await syncParentVkContact(f.schoolId, f.parent.id, f.admin.id, { allowManualRebind: true, expectedProfileUrl: "https://vk.ru/id12345" })).status).toBe("ERROR");
+    expect(f.sends).toHaveLength(0);
   });
 
   it.each(["archived", "merged"])("releases an inactive %s profile, cancels its pending message and excludes it from sync", async kind => {
@@ -355,6 +362,18 @@ describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("VK reminders with PostgreSQ
     expect((await syncSavedVkContactPage(f.schoolId)).results.map(r => r.parentId)).not.toContain(f.parent.id);
     expect((await notificationOverview(f.admin)).parents.map(p => p.id)).not.toContain(f.parent.id);
     await processNotificationQueue(f.schoolId, now); expect(f.sends).toHaveLength(0);
+  });
+
+  it("does not apply an explicit manual-rebind approval to a concurrently changed source", async () => {
+    const f = await fixture();
+    const approved = "https://vk.ru/id67890";
+    await updateParent(f.admin, f.parent.id, { vkProfileUrl: approved });
+    await updateParent(f.admin, f.parent.id, { vkProfileUrl: "https://vk.ru/id99999" });
+    const result = await syncParentVkContact(f.schoolId, f.parent.id, f.admin.id, { allowManualRebind: true, expectedProfileUrl: approved });
+    expect(result).toMatchObject({ status: "SKIPPED", error: expect.stringContaining("Данные изменились") });
+    expect((await db().notificationContact.findUniqueOrThrow({ where: { parentId: f.parent.id } })).vkUserId).toBe("12345");
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    expect(f.sends).toHaveLength(0);
   });
 
   it("rejects groups and malformed URLs without creating a recipient", async () => {
