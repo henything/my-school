@@ -25,35 +25,14 @@ export function NotificationDashboard({ overview, showParents = true }: { overvi
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("ALL");
   const [logQuery, setLogQuery] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [syncMessage, setSyncMessage] = useState("");
   const pending = overview.history.some(d => ["QUEUED", "RETRY", "PROCESSING"].includes(d.status));
   useEffect(() => { if (!pending) return; const timer = setInterval(() => router.refresh(), 15000); return () => clearInterval(timer); }, [pending, router]);
-  async function synchronize() {
-    setBusy(true); setError(""); setSyncMessage("Синхронизируем сохранённые ссылки…");
-    let afterId: string | undefined; let synced = 0; let errors = 0;
-    try {
-      do {
-        const batch = await notificationAction({ action: "syncAll", ...(afterId ? { afterId } : {}) });
-        synced += batch.results.filter((r: { status: string }) => r.status === "SYNCED").length;
-        errors += batch.results.filter((r: { status: string }) => r.status === "ERROR").length;
-        if (batch.nextCursor && batch.nextCursor === afterId) throw new Error("Не удалось продолжить синхронизацию.");
-        afterId = batch.nextCursor ?? undefined;
-        setSyncMessage(`Синхронизировано: ${synced}. Требуют проверки: ${errors}.`);
-      } while (afterId);
-      router.refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : "Синхронизация не завершена."); router.refresh(); }
-    finally { setBusy(false); }
-  }
-  const parents = overview.parents.filter(p => `${p.fullName ?? ""} ${p.contact?.vkUserId ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const parents = overview.parents.filter(p => `${p.fullName ?? ""} ${p.contact?.vkUserId ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((a, b) => Number(b.overdueCount > 0) - Number(a.overdueCount > 0) || (a.fullName ?? "").localeCompare(b.fullName ?? "", "ru"));
   return <div className="grid gap-6">
     <AutoVkSync configured={overview.connection.configured} sourcesKey={overview.parents.map(p => `${p.id}:${p.vkProfileUrl ?? ""}`).join("|")} />
     {showParents ? <section className="panel grid gap-4 p-5">
       <h2 className="text-lg font-bold">Родители и привязки VK</h2>
       <p className="text-sm text-[var(--muted)]">Ссылки из карточек родителей подхватываются автоматически. Повторно вводить их не нужно. Проверка привязок не отправляет сообщения.</p>
-      <div><Button variant="secondary" disabled={busy} onClick={synchronize}>Проверить привязки сейчас</Button></div>
-      {syncMessage ? <p role="status" className="text-sm">{syncMessage}</p> : null}
       <label className="grid gap-2 text-sm font-semibold">Найти родителя<input className="field" value={query} onChange={e => setQuery(e.target.value)} placeholder="Имя или ID VK" /></label>
       <div className="grid gap-3 sm:grid-cols-2">
         {parents.map(p => <div key={p.id} className="grid gap-2 rounded-lg border border-[var(--line)] p-4">
@@ -75,7 +54,6 @@ export function NotificationDashboard({ overview, showParents = true }: { overvi
         <label className="grid gap-2 text-sm font-semibold">Поиск в журнале<input className="field" value={logQuery} onChange={e => setLogQuery(e.target.value)} placeholder="Родитель или номер счёта" /></label>
         <label className="grid gap-2 text-sm font-semibold">Статус отправки<select className="field" value={status} onChange={e => setStatus(e.target.value)}><option value="ALL">Все</option>{Object.entries(deliveryLabels).filter(([key]) => key !== "PREVIEW").map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       </div>
-      {error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="overflow-x-auto">
         <table className="data-table min-w-[980px]" aria-label="Журнал уведомлений">
           <thead><tr><th>Отправлено</th><th>Родитель и счета</th><th>Канал</th><th>Кем отправлено</th><th>Статус</th><th>Попытки</th><th>Причина</th></tr></thead>
@@ -128,14 +106,15 @@ export function NotificationContactForm({ parent }: { parent: Overview["parents"
     <p className="text-sm">Текущая привязка: {parent.contact ? `${parent.contact.vkUserId} · ${permissionLabel(parent.contact.permission)}` : "не задана"}</p>
     {parent.vkSyncAttemptedAt ? <p className="text-xs text-[var(--muted)]">Последняя синхронизация: {formatDateTime(parent.vkSyncAttemptedAt)}</p> : null}
     {parent.vkSyncError ? <p className="text-sm text-[var(--danger)]">{parent.vkSyncError}</p> : null}
-    <details><summary className="cursor-pointer text-sm font-bold">Ручная привязка и проверка разрешения</summary>
+    <div><Button type="button" variant="secondary" disabled={busy || (!parent.contact && !parent.vkProfileUrl)} onClick={() => action(true)}>Проверить разрешение VK</Button></div>
+    {message ? <p role="status" className="text-sm">{message}</p> : null}{error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
+    <details><summary className="cursor-pointer text-sm font-bold">Ручная привязка</summary>
     <form className="mt-4 grid gap-4" onSubmit={e => { e.preventDefault(); void action(false); }}>
     {parent.vkProfileUrl ? <div><Button type="button" variant="secondary" size="sm" disabled={busy} onClick={resolve}>Найти ID по ссылке VK</Button></div> : null}
     <label className="grid gap-2 text-sm font-semibold">Числовой ID личного профиля VK<input className="field" inputMode="numeric" pattern="[1-9][0-9]{0,11}" required value={vkUserId} onChange={e => { setVkUserId(e.target.value); setConfirmed(false); }} disabled={busy} /></label>
     <label className="flex items-start gap-3 text-sm"><input className="mt-1" type="checkbox" required checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={busy} />Я проверил диалог сообщества: этот профиль принадлежит указанному родителю.</label>
     <p className="text-xs text-[var(--muted)]">Изменение привязки отменит ожидающие напоминания. Совпадение имени само по себе не подтверждает личность.</p>
-    <div className="flex flex-wrap gap-3"><Button disabled={busy || !confirmed}>Сохранить привязку</Button><Button type="button" variant="secondary" disabled={busy || !parent.contact} onClick={() => action(true)}>Проверить разрешение VK</Button></div>
-    {message ? <p role="status" className="text-sm">{message}</p> : null}{error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
+    <div><Button disabled={busy || !confirmed}>Сохранить привязку</Button></div>
     </form></details>
   </section>;
 }
