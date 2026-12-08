@@ -109,9 +109,9 @@ Coaches
 Parents as contacts
 Children
 Groups
-Group occupancy
+Active-child counts without capacity limits
 Child transfer audit
-GROUP_OVER_CAPACITY task
+Historical overflow tasks retained, new ones disabled
 ```
 
 ## MVP-2 Planning
