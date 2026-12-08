@@ -8,6 +8,17 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 afterEach(cleanup);
 
 describe("notification log", () => {
+  it("removes the remind action after refresh shows payment or an unverifiable payment", () => {
+    const parent = { id: "parent", fullName: "Анна", vkProfileUrl: null, vkSyncError: null, vkSyncAttemptedAt: null, accountActive: true, overdueCount: 1, paymentCheckError: null, contact: null };
+    const overview: ComponentProps<typeof NotificationDashboard>["overview"] = { connection: { configured: false, deliveryEnabled: false, groupId: "" }, parents: [parent], history: [] };
+    const { rerender } = render(<NotificationDashboard overview={overview} />);
+    expect(screen.getByRole("button", { name: /Напомнить/ })).toBeTruthy();
+    rerender(<NotificationDashboard overview={{ ...overview, parents: [{ ...parent, overdueCount: 0 }] }} />);
+    expect(screen.queryByRole("button", { name: /Напомнить/ })).toBeNull();
+    rerender(<NotificationDashboard overview={{ ...overview, parents: [{ ...parent, paymentCheckError: "Проверка оплаты недоступна" }] }} />);
+    expect(screen.queryByRole("button", { name: /Напомнить/ })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toBe("Проверка оплаты недоступна");
+  });
   it("shows reasons, send times and invoice numbers and filters by result and invoice", () => {
     const common = { paymentUrl: "https://example.test/parent/payments", automatic: true, attempts: 0, message: "", createdAt: "2026-12-06T08:00:00Z", nextAttemptAt: "2026-12-06T08:00:00Z" };
     const overview: ComponentProps<typeof NotificationDashboard>["overview"] = {

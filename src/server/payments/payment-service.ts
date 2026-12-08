@@ -275,6 +275,55 @@ async function createWebhookEventIfNew(
   }
 }
 
+// Reconcile only locally known payments. Never infer payment from a return URL.
+export const PAYMENT_CHECK_ERROR = "Не удалось проверить оплату. Обновите страницу через несколько минут. До проверки напоминание недоступно.";
+export async function reconcilePendingInvoicePayments(schoolId: string, parentId?: string) {
+  const scope = { schoolId, invoice: { ...(parentId ? { parentId } : {}), parent: { archivedAt: null, mergedIntoParentId: null }, status: { notIn: ["PAID", "CANCELLED", "DRAFT"] as InvoiceStatus[] } } };
+  const [attempts, payments] = await Promise.all([
+    getPrisma().paymentAttempt.findMany({ where: { ...scope, provider: YOOKASSA_PROVIDER, status: { in: ["CREATED", "REDIRECTED", "PENDING"] } }, include: { invoice: { select: { parentId: true } } } }),
+    getPrisma().payment.findMany({ where: { ...scope, provider: YOOKASSA_PROVIDER, status: "PENDING" }, include: { invoice: { select: { parentId: true } } } })
+  ]);
+  const candidates = new Map<string, { invoiceId: string; parentId: string; amountKopeks: number; currency: string }>();
+  const blockedParents = new Set<string>();
+  for (const payment of [...attempts, ...payments]) {
+    if (!payment.providerPaymentId) {
+      // Creation may still be in flight; do not remind while its outcome is unknown.
+      blockedParents.add(payment.invoice.parentId);
+      continue;
+    }
+    candidates.set(payment.providerPaymentId, { ...payment, parentId: payment.invoice.parentId });
+  }
+  if (!candidates.size) return blockedParents;
+  let credentials: ReturnType<typeof getYooKassaCredentials>;
+  try { credentials = getYooKassaCredentials(); }
+  catch { for (const p of candidates.values()) blockedParents.add(p.parentId); return blockedParents; }
+  // One bounded budget for the whole refresh, including queued lookups.
+  const signal = AbortSignal.timeout(12000);
+  const pending = [...candidates.entries()];
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
+    for (let item = pending.shift(); item; item = pending.shift()) {
+      const [id, local] = item;
+      try {
+        signal.throwIfAborted();
+        const payment = await getYooKassaPayment(id, credentials.shopId, credentials.secretKey, signal);
+        if (payment.id !== id || payment.metadata?.schoolId !== schoolId || payment.metadata?.invoiceId !== local.invoiceId ||
+            payment.amount.currency !== local.currency || parseYooKassaAmountKopeks(payment.amount.value) !== local.amountKopeks) {
+          throw new Error("Payment identity mismatch");
+        }
+        if (payment.status === "succeeded" && payment.paid) {
+          await applySucceededProviderPayment(payment, id);
+          await activatePaidProductionJourney(local.invoiceId);
+        } else if (payment.status === "canceled") {
+          await applyCanceledProviderPayment(id, payment.status);
+        } else if (!["pending", "waiting_for_capture"].includes(payment.status)) {
+          throw new Error("Unknown payment status");
+        }
+      } catch { blockedParents.add(local.parentId); }
+    }
+  }));
+  return blockedParents;
+}
+
 async function applySucceededProviderPayment(payment: { amount: { value: string; currency: string }; metadata?: Record<string, unknown> }, providerPaymentId: string) {
   const invoiceId = typeof payment.metadata?.invoiceId === "string" ? payment.metadata.invoiceId : null;
   const schoolId = typeof payment.metadata?.schoolId === "string" ? payment.metadata.schoolId : null;
@@ -424,12 +473,19 @@ async function applySucceededProviderPayment(payment: { amount: { value: string;
 
 async function applyCanceledProviderPayment(providerPaymentId: string, status: string) {
   await getPrisma().$transaction(async (tx) => {
+    const initial = await tx.payment.findFirst({ where: { provider: YOOKASSA_PROVIDER, providerPaymentId }, select: { invoiceId: true, childId: true } });
+    if (initial) {
+      await tx.$queryRaw`SELECT id FROM children WHERE id=${initial.childId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM invoices WHERE id=${initial.invoiceId}::uuid FOR UPDATE`;
+    }
     const payment = await tx.payment.findFirst({
       where: {
         provider: YOOKASSA_PROVIDER,
         providerPaymentId
       }
     });
+    // A concurrent successful webhook must never be downgraded by cancellation.
+    if (payment?.status === "SUCCEEDED") return;
 
     await tx.paymentAttempt.updateMany({
       where: {

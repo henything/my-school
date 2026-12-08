@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { getPrisma } from "@/server/db/prisma";
+import { handleYooKassaWebhook, reconcilePendingInvoicePayments } from "@/server/payments/payment-service";
 import { DEFAULT_NOTIFICATION_SETTINGS } from "./settings";
 import { updateNotificationSettings } from "./settings-service";
 import { cancelReminder, confirmReminder, notificationOverview, reminderPreview, saveNotificationContact, verifyNotificationContact } from "./reminder-service";
@@ -42,6 +43,9 @@ describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("VK reminders with PostgreSQ
       await db().notificationSettings.deleteMany({ where: { schoolId } });
       await db().task.deleteMany({ where: { schoolId } });
       await db().auditLog.deleteMany({ where: { schoolId } });
+      await db().paymentWebhookEvent.deleteMany({ where: { schoolId } });
+      await db().paymentAttempt.deleteMany({ where: { schoolId } });
+      await db().payment.deleteMany({ where: { schoolId } });
       await db().invoice.deleteMany({ where: { schoolId } });
       await db().parentAccount.deleteMany({ where: { schoolId } });
       await db().child.deleteMany({ where: { schoolId } });
@@ -49,6 +53,96 @@ describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("VK reminders with PostgreSQ
       await db().user.deleteMany({ where: { schoolId } });
       await db().school.delete({ where: { id: schoolId } });
     }
+  });
+
+  async function pendingPayment(f: Awaited<ReturnType<typeof fixture>>, amountKopeks = 450000) {
+    vi.stubEnv("YOOKASSA_SHOP_ID", "test-shop"); vi.stubEnv("YOOKASSA_SECRET_KEY", "test-key");
+    const providerPaymentId = randomUUID();
+    await db().payment.create({ data: { schoolId: f.schoolId, invoiceId: f.invoice.id, parentId: f.parent.id, childId: f.child.id, provider: "YOOKASSA", providerPaymentId, status: "PENDING", amountKopeks } });
+    await db().paymentAttempt.create({ data: { schoolId: f.schoolId, invoiceId: f.invoice.id, parentId: f.parent.id, provider: "YOOKASSA", providerPaymentId, status: "PENDING", amountKopeks } });
+    const payment = { id: providerPaymentId, status: "succeeded", paid: true, amount: { value: (amountKopeks / 100).toFixed(2), currency: "RUB" }, metadata: { schoolId: f.schoolId, invoiceId: f.invoice.id } };
+    const original = global.fetch;
+    const lookup = vi.fn(async (url: string, init?: RequestInit) => url.startsWith("https://api.yookassa.ru/") ? Response.json(payment) : original(url, init));
+    vi.stubGlobal("fetch", lookup);
+    // Real current dates make overview assertions independent of the test clock.
+    await db().invoice.update({ where: { id: f.invoice.id }, data: { dueDate: new Date("2020-01-01") } });
+    return { payment, lookup };
+  }
+
+  it("refresh reconciles a paid invoice without a webhook, deduplicates lookups and concurrent webhook credits", async () => {
+    const f = await fixture(); const { payment, lookup } = await pendingPayment(f);
+    const [overview] = await Promise.all([notificationOverview(f.admin), handleYooKassaWebhook({ type: "notification", event: "payment.succeeded", object: payment })]);
+    expect(overview.parents[0].overdueCount).toBe(0);
+    expect(overview.parents[0].paymentCheckError).toBeNull();
+    expect((await db().invoice.findUniqueOrThrow({ where: { id: f.invoice.id } })).paidAmountKopeks).toBe(450000);
+    expect(await db().payment.count({ where: { schoolId: f.schoolId, status: "SUCCEEDED" } })).toBe(1);
+    await notificationOverview(f.admin);
+    expect(lookup.mock.calls.filter(([url]) => url.startsWith("https://api.yookassa.ru/"))).toHaveLength(2);
+    expect(f.sends).toHaveLength(0);
+  });
+
+  it("keeps only the unpaid balance after a confirmed partial payment", async () => {
+    const f = await fixture(); await pendingPayment(f, 100000);
+    const overview = await notificationOverview(f.admin);
+    expect(overview.parents[0].overdueCount).toBe(1);
+    const preview = await reminderPreview(f.admin, f.parent.id, now);
+    expect(preview.message).toContain("3 500,00");
+  });
+
+  it.each(["outage", "mismatch"])("blocks overview, preview and queued sends after payment check %s", async failure => {
+    const f = await fixture();
+    const preview = await reminderPreview(f.admin, f.parent.id, now); await confirmReminder(f.admin, preview.id!, now);
+    const { payment } = await pendingPayment(f);
+    vi.stubGlobal("fetch", vi.fn(async () => failure === "outage" ? Response.json({}, { status: 503 }) : Response.json({ ...payment, metadata: { ...payment.metadata, schoolId: randomUUID() } })));
+    expect((await notificationOverview(f.admin)).parents[0].paymentCheckError).toContain("Не удалось проверить оплату");
+    await expect(reminderPreview(f.admin, f.parent.id, now)).rejects.toThrow("Не удалось проверить оплату");
+    await processNotificationQueue(f.schoolId, now);
+    const d = await db().notificationDelivery.findUniqueOrThrow({ where: { id: preview.id! } });
+    expect(d.status).toBe("RETRY"); expect(d.attempts).toBe(0); expect(f.sends).toHaveLength(0);
+    expect((await db().invoice.findUniqueOrThrow({ where: { id: f.invoice.id } })).paidAmountKopeks).toBe(0);
+  });
+
+  it("rechecks before confirmation and before sending an already queued reminder", async () => {
+    const f = await fixture();
+    const preview = await reminderPreview(f.admin, f.parent.id, now); await confirmReminder(f.admin, preview.id!, now);
+    await pendingPayment(f);
+    await processNotificationQueue(f.schoolId, now);
+    expect(f.sends).toHaveLength(0);
+    expect((await db().notificationDelivery.findUniqueOrThrow({ where: { id: preview.id! } })).status).toBe("CANCELLED");
+    const second = await fixture(); const p = await reminderPreview(second.admin, second.parent.id, now); await pendingPayment(second);
+    await expect(confirmReminder(second.admin, p.id!, now)).rejects.toThrow("Счета изменились");
+  });
+
+  it("does not credit canceled payments or reconcile another school", async () => {
+    const f = await fixture(); const { payment, lookup } = await pendingPayment(f);
+    payment.status = "canceled"; payment.paid = false;
+    expect((await reconcilePendingInvoicePayments(randomUUID())).size).toBe(0); expect(lookup).not.toHaveBeenCalled();
+    const overview = await notificationOverview(f.admin);
+    expect(overview.parents[0].overdueCount).toBe(1); expect(overview.parents[0].paymentCheckError).toBeNull();
+    expect((await db().payment.findFirstOrThrow({ where: { schoolId: f.schoolId } })).status).toBe("CANCELLED");
+  });
+
+  it("checks pending payments again on every refresh and recovers after an outage", async () => {
+    const f = await fixture(); const { payment, lookup } = await pendingPayment(f);
+    payment.status = "pending"; payment.paid = false;
+    expect((await notificationOverview(f.admin)).parents[0].overdueCount).toBe(1);
+    payment.status = "succeeded"; payment.paid = true;
+    expect((await notificationOverview(f.admin)).parents[0].overdueCount).toBe(0);
+    expect(lookup.mock.calls.filter(([url]) => url.startsWith("https://api.yookassa.ru/"))).toHaveLength(2);
+  });
+
+  it.each(["credentials", "inflight"])("blocks only the affected family with unavailable %s", async failure => {
+    const f = await fixture(); const { lookup } = await pendingPayment(f);
+    const other = await db().parent.create({ data: { schoolId: f.schoolId, fullName: "Другая семья" } });
+    if (failure === "credentials") vi.stubEnv("YOOKASSA_SECRET_KEY", "");
+    else {
+      await db().payment.deleteMany({ where: { schoolId: f.schoolId } });
+      await db().paymentAttempt.updateMany({ where: { schoolId: f.schoolId }, data: { providerPaymentId: null, status: "CREATED" } });
+    }
+    const overview = await notificationOverview(f.admin);
+    expect(overview.parents.find(p => p.id === f.parent.id)?.paymentCheckError).toContain("Не удалось проверить оплату");
+    expect(overview.parents.find(p => p.id === other.id)?.paymentCheckError).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it("groups overdue invoices, requires preview confirmation and deduplicates concurrent workers", async () => {

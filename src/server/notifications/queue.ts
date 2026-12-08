@@ -1,3 +1,4 @@
+import { PAYMENT_CHECK_ERROR, reconcilePendingInvoicePayments } from "@/server/payments/payment-service";
 import { getInvoiceState } from "@/lib/invoice-state";
 import { contactMatchesProfile } from "@/lib/vk-profile";
 import { syncVkContactsInBackground } from "./contact-sync";
@@ -109,6 +110,12 @@ export async function processNotificationQueue(schoolId: string, now = new Date(
   for (let index = 0; index < limit; index++) {
     const claimed = await claim(schoolId, now);
     if (!claimed) break;
+    if ((await reconcilePendingInvoicePayments(schoolId, claimed.parentId)).has(claimed.parentId)) {
+      await getPrisma().notificationDelivery.updateMany({ where: { id: claimed.id, status: "PROCESSING", lockedUntil: claimed.lockedUntil },
+        data: { status: "RETRY", error: PAYMENT_CHECK_ERROR, lockedUntil: null, nextAttemptAt: new Date(now.getTime() + 5 * 60000) } });
+      processed++;
+      continue;
+    }
     await getPrisma().$transaction(async tx => {
       // Only this parent's binding is held during the external request. Other
       // families and school settings remain available while VK is responding.

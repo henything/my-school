@@ -16,7 +16,7 @@ export default async function ParentNotificationsPage({ params }: { params: Prom
     <Link href="/admin/notifications" className="text-sm underline">Все уведомления</Link>
     <h1 className="text-2xl font-bold">{parent.fullName ?? "Родитель"}: уведомления</h1>
     <NotificationContactForm parent={parent} />
-    <section className="panel grid gap-3 p-5"><h2 className="text-lg font-bold">Напомнить об оплате</h2><p>Просроченных счетов: {parent.overdueCount}</p>{parent.overdueCount ? <ReminderButton parentId={parent.id} /> : null}</section>
+    <section className="panel grid gap-3 p-5"><h2 className="text-lg font-bold">Напомнить об оплате</h2><p>Просроченных счетов: {parent.overdueCount}</p>{parent.paymentCheckError ? <p role="alert" className="text-sm text-[var(--danger)]">{parent.paymentCheckError}</p> : null}{parent.overdueCount && !parent.paymentCheckError ? <ReminderButton parentId={parent.id} /> : null}</section>
     <NotificationDashboard overview={overview} showParents={false} />
   </div>;
 }
