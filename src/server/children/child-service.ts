@@ -7,7 +7,7 @@ import { ensureCurrentMonthSubscriptionForChild } from "@/server/billing/billing
 import { getPrisma } from "@/server/db/prisma";
 import { countActiveChildren } from "@/server/groups/capacity";
 import { serializeParent } from "@/server/parents/parent-service";
-import { closeTasksByCondition, ensureGroupOverCapacityTask } from "@/server/tasks/task-service";
+import { closeTasksByCondition } from "@/server/tasks/task-service";
 import { todayInMoscow, weekdayForDate } from "./attendance-plan";
 import { resolveFirstPaidLessonDate } from "./enrollment-dates";
 import { setCurrentGroupMembership } from "./group-membership";
@@ -26,7 +26,6 @@ const childInclude = {
       id: true,
       name: true,
       address: true,
-      capacityLimit: true,
       branch: { select: { id: true, name: true, address: true } },
       mainCoach: { select: { id: true, userId: true, user: { select: { displayName: true } } } },
       children: { select: { id: true, status: true } }
@@ -62,7 +61,6 @@ type ChildRecord = {
     id: string;
     name: string;
     address: string | null;
-    capacityLimit: number;
     branch: { id: string; name: string; address: string | null };
     mainCoach: { id: string; userId: string; user: { displayName: string } };
     children: Array<{ id: string; status: string }>;
@@ -110,9 +108,7 @@ export function serializeChild(child: ChildRecord) {
             userId: child.currentGroup.mainCoach.userId,
             displayName: child.currentGroup.mainCoach.user.displayName
           },
-          capacityLimit: child.currentGroup.capacityLimit,
           activeChildrenCount,
-          isOverCapacity: activeChildrenCount > child.currentGroup.capacityLimit
         }
       : null,
     createdAt: child.createdAt.toISOString()
@@ -193,16 +189,6 @@ export async function createChild(currentUser: CurrentUser, input: CreateChildIn
       tx
     );
 
-    if (child.currentGroup) {
-      await ensureGroupOverCapacityTask(tx, {
-        schoolId: currentUser.schoolId,
-        actorUserId: currentUser.id,
-        groupId: child.currentGroup.id,
-        groupName: child.currentGroup.name,
-        activeChildrenCount: countActiveChildren(child.currentGroup.children),
-        capacityLimit: child.currentGroup.capacityLimit
-      });
-    }
 
     await ensureEnrollmentSubscriptions(tx, currentUser, child.id, startDate);
 
@@ -402,16 +388,6 @@ export async function createChildEnrollment(currentUser: CurrentUser, input: Cre
       tx
     );
 
-    if (child.currentGroup) {
-      await ensureGroupOverCapacityTask(tx, {
-        schoolId: currentUser.schoolId,
-        actorUserId: currentUser.id,
-        groupId: child.currentGroup.id,
-        groupName: child.currentGroup.name,
-        activeChildrenCount: countActiveChildren(child.currentGroup.children),
-        capacityLimit: child.currentGroup.capacityLimit
-      });
-    }
 
     await ensureEnrollmentSubscriptions(tx, currentUser, child.id, startDate);
 
@@ -632,24 +608,6 @@ export async function updateChild(currentUser: CurrentUser, childId: string, inp
         },
         tx
       );
-    }
-
-    for (const group of [existing.currentGroup, updated.currentGroup]) {
-      if (group) {
-        const freshGroup = await tx.trainingGroup.findUniqueOrThrow({
-          where: { id: group.id },
-          include: { children: { select: { id: true, status: true } } }
-        });
-
-        await ensureGroupOverCapacityTask(tx, {
-          schoolId: currentUser.schoolId,
-          actorUserId: currentUser.id,
-          groupId: freshGroup.id,
-          groupName: freshGroup.name,
-          activeChildrenCount: countActiveChildren(freshGroup.children),
-          capacityLimit: freshGroup.capacityLimit
-        });
-      }
     }
 
     const subscriptionAnchorDate = new Date();

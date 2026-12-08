@@ -15,8 +15,7 @@ import {
   TicketCheck,
   UserMinus,
   UserRound,
-  WalletCards,
-  Users
+  WalletCards
 } from "lucide-react";
 import { ManualTaskForm } from "@/app/admin/operations/components/manual-task-form";
 import { RunTaskChecksButton } from "@/app/admin/operations/components/run-task-checks-button";
@@ -52,7 +51,6 @@ export default async function OperationsPage() {
     { label: "Недопуск", value: center.counts.notAdmittedChildren, icon: ShieldAlert, tone: "danger" },
     { label: "Справки", value: center.counts.pendingCertificates, icon: FileCheck2, tone: "warning" },
     { label: "Переносы", value: center.counts.availableMakeups, icon: TicketCheck, tone: "success" },
-    { label: "Переполнены", value: center.counts.groupsOverCapacity, icon: Users, tone: "warning" }
   ];
 
   return (

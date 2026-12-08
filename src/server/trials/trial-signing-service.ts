@@ -7,7 +7,6 @@ import { ADMIN_ROLES, hasRole } from "@/server/rbac/rbac";
 import { writeAuditLog } from "@/server/audit/audit-service";
 import { resolveBranchTariff } from "@/server/billing/branch-tariff-service";
 import { assertFdocConfigured, fdocSignedPdf, fdocStatus, sendFdocPackage } from "./fdoc-client";
-import { countUnclaimedInvites } from "./enrollment-reservations";
 import { reservationDeadline } from "./test-journey-rules";
 import { finalizeSignedTestJourneyByTrialId } from "./fdoc-full-cycle-test";
 import { describeWeeklySchedule } from "./weekly-schedule";
@@ -65,27 +64,11 @@ export async function startTrialSigning(user: CurrentUser, trialId: string) {
   const lessonPriceRub = tariff ? String(tariff.lessonPriceKopeks / 100) : undefined;
 
   if (testJourney?.reserveExpiresAt && testJourney.reserveExpiresAt < new Date()) {
-    throw new Error("Срок резерва места истёк. Администратор должен проверить доступность группы.");
+    throw new Error("Срок резерва места истёк. Администратор должен проверить оформление.");
   }
   if (testJourney && !testJourney.billingConfirmedAt && !testJourney.reserveExpiresAt) {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "groups" WHERE "id" = ${trial.groupId}::uuid FOR UPDATE`;
-      const group = await tx.trainingGroup.findUniqueOrThrow({
-        where: { id: trial.groupId },
-        select: { capacityLimit: true, children: { where: { status: "ACTIVE" }, select: { id: true } } }
-      });
-      const reserves = await tx.trialTestJourney.count({
-        where: {
-          id: { not: testJourney.id },
-          reserveExpiresAt: { gt: new Date() },
-          paidAt: null,
-          trial: { groupId: trial.groupId }
-        }
-      });
-      const invited = await countUnclaimedInvites(tx, trial.groupId);
-      if (group.children.length + reserves + invited >= group.capacityLimit) {
-        throw new Error("В группе больше нет свободного места для резерва.");
-      }
       await tx.trialTestJourney.update({
         where: { id: testJourney.id },
         data: { reserveExpiresAt: reservationDeadline(new Date()) }

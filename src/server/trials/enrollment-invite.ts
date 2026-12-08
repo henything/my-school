@@ -74,17 +74,8 @@ export async function issueEnrollmentInvite(user: CurrentUser, trialId: string, 
     if (trial.lesson.status === "CANCELLED" || lessonStartsAt(trial.lesson) > new Date()) throw new Error("Проверьте фактическое пробное занятие.");
 
     await tx.$queryRaw`SELECT id FROM groups WHERE id = ${trial.groupId}::uuid FOR UPDATE`;
-    const group = await tx.trainingGroup.findFirstOrThrow({ where: { id: trial.groupId, schoolId, ...activeBookingGroup }, select: { capacityLimit: true } });
+    await tx.trainingGroup.findFirstOrThrow({ where: { id: trial.groupId, schoolId, ...activeBookingGroup }, select: { id: true } });
     const invite = trial.enrollmentInvite?.claimedAt ? trial.enrollmentInvite : await ensureWalkInInvite(tx, trial.id, trial.groupId);
-    if (invite.claimedAt) {
-      const now = new Date();
-      const [active, reserved, invited] = await Promise.all([
-        tx.child.count({ where: { currentGroupId: trial.groupId, status: "ACTIVE" } }),
-        tx.trialTestJourney.count({ where: { id: { not: trial.testJourney?.id }, paidAt: null, reserveExpiresAt: { gt: now }, trial: { groupId: trial.groupId } } }),
-        tx.trialEnrollmentInvite.count({ where: { claimedAt: null, expiresAt: { gt: now }, trial: { groupId: trial.groupId, status: "WANTS_TO_CONTINUE" } } })
-      ]);
-      if (active + reserved + invited >= group.capacityLimit) throw new Error("В группе нет свободного места для зачисления.");
-    }
     const start = await resolveEnrollmentStart(tx, trial, schedule);
     let childId = trial.convertedChildId;
     if (!childId) {

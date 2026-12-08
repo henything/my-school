@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 type TaskChecksResult = {
   closedCount: number;
   missingSubscriptionCount: number;
-  overCapacityCount: number;
 };
 
 export function RunTaskChecksButton() {
@@ -33,7 +32,7 @@ export function RunTaskChecksButton() {
       }
 
       setMessage(
-        `Закрыто: ${payload.result.closedCount}. Без абонемента: ${payload.result.missingSubscriptionCount}. Переполнений: ${payload.result.overCapacityCount}.`
+        `Закрыто: ${payload.result.closedCount}. Без абонемента: ${payload.result.missingSubscriptionCount}.`
       );
       router.refresh();
     } catch (error) {
@@ -50,7 +49,7 @@ export function RunTaskChecksButton() {
         Проверки задач
       </h2>
       <p className="text-sm leading-6 text-[var(--muted)]">
-        Обновляет системные задачи: закрывает решенные, создает задачи по детям без активного абонемента и переполненным группам.
+        Обновляет системные задачи: закрывает решенные, создает задачи по детям без активного абонемента.
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="button" variant="secondary" onClick={runChecks} disabled={isRunning}>

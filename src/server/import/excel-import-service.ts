@@ -535,7 +535,6 @@ async function createImportedRecords(
         mainCoachId,
         name: group.name,
         status: group.status,
-        capacityLimit: group.capacityLimit,
         comment: group.comment
       },
       select: { id: true }

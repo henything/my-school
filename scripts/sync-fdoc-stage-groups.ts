@@ -9,7 +9,7 @@ if (process.env.FDOC_FULL_CYCLE_TEST_ENABLED !== "true" || !process.env.DATABASE
 
 const groupSchema = z.array(z.object({
   name: z.string().min(1), address: z.string().nullable(), branch: z.string().min(1),
-  branchAddress: z.string().nullable(), capacityLimit: z.number().int().positive(),
+  branchAddress: z.string().nullable(),
   schedule: z.array(z.object({ weekday: z.number().int().min(1).max(7), startTime: z.string(), endTime: z.string() }))
 }));
 const source = process.argv[2];
@@ -30,8 +30,8 @@ for (const entry of groups) {
   const group = await prisma.trainingGroup.upsert({
     where: { branchId_name: { branchId: branch.id, name: entry.name } },
     create: { schoolId, branchId: branch.id, mainCoachId: testGroup.mainCoachId,
-      name: entry.name, address: entry.address, capacityLimit: entry.capacityLimit },
-    update: { address: entry.address, capacityLimit: entry.capacityLimit, status: "ACTIVE" }
+      name: entry.name, address: entry.address },
+    update: { address: entry.address, status: "ACTIVE" }
   });
   for (const slot of entry.schedule) {
     const oldTemplate = await prisma.scheduleTemplate.findFirst({ where: { groupId: group.id, weekday: slot.weekday, startTime: slot.startTime, validUntil: null } });

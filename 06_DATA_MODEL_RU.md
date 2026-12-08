@@ -844,7 +844,7 @@ current_group_id допускает только одну активную гр�
 | main_coach_id | UUID | Да | FK → coach_profiles.id |
 | name | String | Да | Название группы |
 | status | EntityStatus | Да | ACTIVE / INACTIVE / ARCHIVED |
-| capacity_limit | Int | Да | Ориентир вместимости, по умолчанию 15 |
+| capacity_limit | Int | Да | Устаревшее поле для совместимости; не ограничивает запись и не отображается в интерфейсе |
 | comment | Text? | Нет | Комментарий |
 | created_at | DateTime | Да | Дата создания |
 | updated_at | DateTime | Да | Дата обновления |
@@ -874,8 +874,9 @@ idx_groups_status(status)
 
 - группа должна иметь филиал;
 - группа должна иметь основного тренера;
-- если количество активных детей > 15, создать задачу `GROUP_OVER_CAPACITY`;
-- заполненность группы должна быть видна админу.
+- количество детей не ограничивает запись и зачисление;
+- админу видно фактическое количество активных детей без лимита и процентов заполнения;
+- тип `GROUP_OVER_CAPACITY` сохранён для истории, новые задачи не создаются; прежние открытые задачи закрываются миграцией.
 
 ---
 
@@ -1782,7 +1783,7 @@ idx_trial_lesson_id(lesson_id)
 tasks by status/priority
 lessons by date/status
 children by admission_status
-groups over capacity
+active-child counts by group
 makeups by status
 trial participants by status
 ```

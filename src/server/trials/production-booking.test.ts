@@ -70,11 +70,14 @@ it("fails closed when all-group booking has no configured school", async () => {
   expect(db.trainingGroup.findMany).not.toHaveBeenCalled();
 });
 
-it("does not offer the final seat already reserved by an unclaimed after-trial link", async () => {
+it("offers scheduled lessons even above a legacy capacity with pending invitations", async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-04T10:00:00Z"));
-  const group = { name: "Группа", capacityLimit: 1, branch: { name: "Сад" }, scheduleTemplates: [] };
+  const group = { name: "Группа", capacityLimit: 1, branch: { name: "Сад" }, scheduleTemplates: [{ weekday: 5, startTime: "16:00", validFrom: null, validUntil: null }] };
   db.lesson.findMany.mockResolvedValue([6, 13].map(day => ({ id: `lesson-${day}`, groupId: "group-0", lessonDate: new Date(`2026-11-${day.toString().padStart(2, "0")}`), startTime: "16:00", group })));
   db.trialEnrollmentInvite.findMany.mockResolvedValue([{ trial: { groupId: "group-0" } }]);
-  try { expect((await productionBookingGroups())[0].lessons).toEqual([]); }
+  db.child.groupBy.mockResolvedValue([{ currentGroupId: "group-0", _count: { id: 50 } }]);
+  db.trialTestJourney.findMany.mockResolvedValue([{ trial: { groupId: "group-0" } }]);
+  db.trialParticipant.groupBy.mockResolvedValue([{ lessonId: "lesson-6", _count: { id: 10 } }]);
+  try { expect((await productionBookingGroups())[0].lessons.map(lesson => lesson.id)).toEqual(["lesson-6"]); }
   finally { vi.useRealTimers(); }
 });

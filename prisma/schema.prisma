@@ -623,6 +623,7 @@ model TrainingGroup {
   name          String
   address       String?
   status        EntityStatus @default(ACTIVE)
+  /// Legacy storage only; enrollment and UI have no group capacity limit.
   capacityLimit Int          @default(15) @map("capacity_limit")
   comment       String?
   createdAt     DateTime     @default(now()) @map("created_at")

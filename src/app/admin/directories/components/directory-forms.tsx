@@ -29,7 +29,6 @@ type Group = {
   status: string;
   branch: { name: string };
   activeChildrenCount: number;
-  capacityLimit: number;
 };
 
 type Parent = {
@@ -248,7 +247,6 @@ function CreateGroupForm({ branches, coaches }: { branches: Branch[]; coaches: C
         address: nullable(formData.get("address")),
         branchId: formData.get("branchId"),
         mainCoachId: formData.get("mainCoachId"),
-        capacityLimit: formData.get("capacityLimit"),
         comment: nullable(formData.get("comment"))
       });
       form.reset();
@@ -296,10 +294,6 @@ function CreateGroupForm({ branches, coaches }: { branches: Branch[]; coaches: C
             options={coaches.map((coach) => ({ value: coach.id, label: coach.displayName, description: `${coach.login} · ${labelForEnum(coach.status)}` }))}
           />
         </div>
-        <label className="label">
-          Лимит
-          <input className="field max-w-32" name="capacityLimit" type="number" min={1} max={50} defaultValue={15} required disabled={disabled} />
-        </label>
       </div>
       <label className="label">
         Комментарий
@@ -441,7 +435,7 @@ function CreateChildEnrollmentForm({ groups, parents, lessons, trials }: {
               options={groups.map((group) => ({
                 value: group.id,
                 label: group.name,
-                description: `${group.branch.name} · ${group.activeChildrenCount}/${group.capacityLimit}`
+                description: `${group.branch.name} · ${group.activeChildrenCount} детей`
               }))}
             />
           </div>
@@ -656,7 +650,7 @@ export function ChildTransferForm({
                       options={groups.map((group) => ({
                         value: group.id,
                         label: group.name,
-                        description: `${group.branch.name} · ${group.activeChildrenCount}/${group.capacityLimit}`
+                        description: `${group.branch.name} · ${group.activeChildrenCount} детей`
                       }))}
                     />
                   </div>

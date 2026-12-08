@@ -32,7 +32,9 @@ The product goal for MVP v1 is to replace scattered Excel/chat operations with o
 - children with medical notes and comments;
 - groups with branch and main coach;
 - child attach/transfer through `current_group_id`;
-- group occupancy and `GROUP_OVER_CAPACITY` internal tasks.
+- actual active-child counts without group capacity limits; legacy overflow tasks remain in history.
+
+Group enrollment has no seat limit, including trial booking and after-trial registration. See [acceptance scenarios](docs/specs/remove-group-capacity.md).
 
 ## Key Documents
 
@@ -107,9 +109,9 @@ Coaches
 Parents as contacts
 Children
 Groups
-Group occupancy
+Active-child counts without capacity limits
 Child transfer audit
-GROUP_OVER_CAPACITY task
+Historical overflow tasks retained, new ones disabled
 ```
 
 ## MVP-2 Planning

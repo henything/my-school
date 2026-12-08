@@ -19,8 +19,8 @@ export async function GET(request: Request) {
     sheet.getRow(1).font = { bold: true };
     sheet.columns.forEach((column) => { column.width = 23; });
     const capacity = workbook.addWorksheet("Загрузка групп");
-    capacity.addRow(["Филиал", "Группа", "Активных детей", "Вместимость"]);
-    for (const group of report.groups) capacity.addRow([group.branchName, group.name, group.activeChildren, group.capacity]);
+    capacity.addRow(["Филиал", "Группа", "Активных детей"]);
+    for (const group of report.groups) capacity.addRow([group.branchName, group.name, group.activeChildren]);
     capacity.getRow(1).font = { bold: true };
     capacity.columns.forEach((column) => { column.width = 24; });
     const buffer = await workbook.xlsx.writeBuffer();

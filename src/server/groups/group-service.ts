@@ -3,7 +3,6 @@ import { writeAuditLog } from "@/server/audit/audit-service";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { ensureCurrentMonthSubscriptionForChild } from "@/server/billing/billing-service";
 import { getPrisma } from "@/server/db/prisma";
-import { ensureGroupOverCapacityTask } from "@/server/tasks/task-service";
 import type { Prisma } from "@/generated/prisma/client";
 import { countActiveChildren } from "./capacity";
 import { todayInMoscow } from "@/server/children/attendance-plan";
@@ -15,7 +14,6 @@ type GroupRecord = {
   name: string;
   address: string | null;
   status: string;
-  capacityLimit: number;
   comment: string | null;
   createdAt: Date;
   branch: {
@@ -58,9 +56,7 @@ export function serializeGroup(group: GroupRecord) {
     address: group.address ?? group.branch.address,
     addressOverride: group.address,
     status: group.status,
-    capacityLimit: group.capacityLimit,
     activeChildrenCount,
-    isOverCapacity: activeChildrenCount > group.capacityLimit,
     comment: group.comment,
     branch: group.branch,
     mainCoach: {
@@ -112,7 +108,6 @@ export async function createGroup(currentUser: CurrentUser, input: CreateGroupIn
         mainCoachId: input.mainCoachId,
         name: input.name,
         address: input.address,
-        capacityLimit: input.capacityLimit,
         comment: input.comment
       },
       include: groupInclude
@@ -193,7 +188,6 @@ export async function updateGroup(currentUser: CurrentUser, groupId: string, inp
           status: existing.status,
           branchId: existing.branchId,
           mainCoachId: existing.mainCoachId,
-          capacityLimit: existing.capacityLimit
         },
         newValue: {
           name: group.name,
@@ -201,21 +195,12 @@ export async function updateGroup(currentUser: CurrentUser, groupId: string, inp
           status: group.status,
           branchId: group.branch.id,
           mainCoachId: group.mainCoach.id,
-          capacityLimit: group.capacityLimit,
           permanentCoachChange
         }
       },
       tx
     );
 
-    await ensureGroupOverCapacityTask(tx, {
-      schoolId: currentUser.schoolId,
-      actorUserId: currentUser.id,
-      groupId: group.id,
-      groupName: group.name,
-      activeChildrenCount: countActiveChildren(group.children),
-      capacityLimit: group.capacityLimit
-    });
 
     return serializeGroup(group);
   }, { isolationLevel: "Serializable" });
@@ -304,14 +289,6 @@ export async function attachChildToGroup(currentUser: CurrentUser, groupId: stri
       tx
     );
 
-    await ensureGroupOverCapacityTask(tx, {
-      schoolId: currentUser.schoolId,
-      actorUserId: currentUser.id,
-      groupId: updatedGroup.id,
-      groupName: updatedGroup.name,
-      activeChildrenCount: countActiveChildren(updatedGroup.children),
-      capacityLimit: updatedGroup.capacityLimit
-    });
 
     await ensureCurrentMonthSubscriptionForChild(tx, currentUser, child.id);
 

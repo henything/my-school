@@ -453,14 +453,14 @@ Groups
 | group_name | Да | string | Название группы | Малыши 4–5 |
 | branch_code | Да | string | Код филиала | BR_001 |
 | main_coach_code | Да | string | Код основного тренера | COACH_001 |
-| capacity_limit | Нет | int | Рекомендуемый лимит | 15 |
 | comment | Нет | text | Комментарий | вход через 2 подъезд |
 | status | Нет | enum | ACTIVE / INACTIVE / ARCHIVED | ACTIVE |
+
+Колонка `capacity_limit` в прежних файлах игнорируется: лимита мест в группе нет.
 
 ## 12.4 Значения по умолчанию
 
 ```text
-capacity_limit = 15
 status = ACTIVE
 ```
 
@@ -472,7 +472,6 @@ status = ACTIVE
 - `group_name` пустой;
 - `branch_code` не найден в Branches;
 - `main_coach_code` не найден в Coaches;
-- `capacity_limit` не число;
 - `group_code` дублируется;
 - `status` не входит в enum.
 
@@ -482,7 +481,6 @@ status = ACTIVE
 group_name → groups.name
 branch_code → groups.branch_id
 main_coach_code → groups.main_coach_id
-capacity_limit → groups.capacity_limit
 comment → groups.comment
 status → groups.status
 ```
@@ -1407,8 +1405,8 @@ COACH_001  | Иванов Иван   | ivanov       | temp12345          | +7999
 ## 31.3 Groups
 
 ```text
-group_code | group_name   | branch_code | main_coach_code | capacity_limit | status
-GR_001     | Малыши 4-5   | BR_001      | COACH_001       | 15             | ACTIVE
+group_code | group_name   | branch_code | main_coach_code | status
+GR_001     | Малыши 4-5   | BR_001      | COACH_001       | ACTIVE
 ```
 
 ## 31.4 Parents

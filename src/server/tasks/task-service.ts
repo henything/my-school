@@ -4,7 +4,6 @@ import type { AuditLogInput } from "@/server/audit/audit-service";
 import { writeAuditLog } from "@/server/audit/audit-service";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { getPrisma } from "@/server/db/prisma";
-import { countActiveChildren } from "@/server/groups/capacity";
 import { ADMIN_ROLES, hasRole } from "@/server/rbac/rbac";
 import { dateToKey } from "@/server/schedule/generation";
 import type { CloseTaskInput, CreateManualTaskInput, TaskChecksInput } from "./schemas";
@@ -18,7 +17,6 @@ const OPERATIONAL_TASK_TYPES: TaskType[] = [
   "CERTIFICATE_PENDING",
   "BENEFIT_REVIEW_REQUIRED",
   "MAKEUP_NEEDS_ASSIGNMENT",
-  "GROUP_OVER_CAPACITY",
   "TRIAL_NEEDS_PROCESSING",
   "ABSENCE_NEEDS_FINALIZATION",
   "COACH_SUBSTITUTION_ASSIGNED",
@@ -30,7 +28,7 @@ const taskInclude = {
   assigneeUser: { select: { id: true, displayName: true, login: true, role: true } },
   closedByUser: { select: { id: true, displayName: true, login: true, role: true } },
   child: { select: { id: true, fullName: true, admissionStatus: true, cachedLessonBalance: true } },
-  group: { select: { id: true, name: true, capacityLimit: true } }
+  group: { select: { id: true, name: true } }
 } as const;
 
 const taskOrderBy: Prisma.TaskOrderByWithRelationInput[] = [{ priority: "asc" }, { dueAt: "asc" }, { createdAt: "desc" }];
@@ -304,8 +302,7 @@ export async function getOperationalCenter(currentUser: CurrentUser) {
   const todayDate = new Date(`${today}T00:00:00.000Z`);
   const operationalTasks = await getOperationalTasksForAdmin(currentUser);
 
-  const [todayLessons, unfilledLessons, childrenWithoutActiveSubscription, childrenWithDebt, notAdmittedChildren, pendingCertificates, availableMakeups, groups] =
-    await Promise.all([
+  const [todayLessons, unfilledLessons, childrenWithoutActiveSubscription, childrenWithDebt, notAdmittedChildren, pendingCertificates, availableMakeups] = await Promise.all([
       prisma.lesson.findMany({
         where: { schoolId: currentUser.schoolId, lessonDate: todayDate },
         select: {
@@ -414,26 +411,9 @@ export async function getOperationalCenter(currentUser: CurrentUser) {
         orderBy: { createdAt: "asc" },
         take: 20
       }),
-      prisma.trainingGroup.findMany({
-        where: { schoolId: currentUser.schoolId, status: "ACTIVE" },
-        select: {
-          id: true,
-          name: true,
-          capacityLimit: true,
-          children: { select: { id: true, status: true } }
-        },
-        orderBy: { name: "asc" }
-      })
+
     ]);
 
-  const groupsOverCapacity = groups
-    .map((group) => ({
-      id: group.id,
-      name: group.name,
-      capacityLimit: group.capacityLimit,
-      activeChildrenCount: countActiveChildren(group.children)
-    }))
-    .filter((group) => group.activeChildrenCount > group.capacityLimit);
   const criticalTasks = operationalTasks.filter((task) => task.priority === "CRITICAL");
   const highTasks = operationalTasks.filter((task) => task.priority === "HIGH");
   const trialsToProcess = operationalTasks.filter((task) => task.type === "TRIAL_NEEDS_PROCESSING");
@@ -480,7 +460,6 @@ export async function getOperationalCenter(currentUser: CurrentUser) {
         child: makeup.child,
         group: makeup.group
       })),
-      groupsOverCapacity,
       trialsToProcess,
       criticalTasks,
       highTasks
@@ -493,7 +472,6 @@ export async function getOperationalCenter(currentUser: CurrentUser) {
       notAdmittedChildren: notAdmittedChildren.length,
       pendingCertificates: pendingCertificates.length,
       availableMakeups: availableMakeups.length,
-      groupsOverCapacity: groupsOverCapacity.length,
       trialsToProcess: trialsToProcess.length,
       criticalTasks: criticalTasks.length,
       highTasks: highTasks.length
@@ -512,7 +490,6 @@ export async function runTaskChecks(currentUser: CurrentUser, input: TaskChecksI
     const adminUserId = await findAdminAssigneeUserId(tx, currentUser.schoolId);
     const closedCount = await autoCloseResolvedTasks(tx, currentUser);
     const missingSubscriptionCount = await createChildrenWithoutActiveSubscriptionTasks(tx, currentUser, adminUserId, today);
-    const overCapacityCount = await createOverCapacityTasks(tx, currentUser, adminUserId);
 
     await writeAuditLog(
       {
@@ -523,14 +500,13 @@ export async function runTaskChecks(currentUser: CurrentUser, input: TaskChecksI
         newValue: {
           closedCount,
           missingSubscriptionCount,
-          overCapacityCount,
           now: now.toISOString()
         }
       },
       tx
     );
 
-    return { closedCount, missingSubscriptionCount, overCapacityCount };
+    return { closedCount, missingSubscriptionCount };
   });
 }
 
@@ -636,37 +612,6 @@ export async function closeTasksByCondition(tx: Prisma.TransactionClient, input:
   );
 
   return { count: tasks.length };
-}
-
-export async function ensureGroupOverCapacityTask(
-  tx: Prisma.TransactionClient,
-  input: {
-    schoolId: string;
-    actorUserId: string;
-    groupId: string;
-    groupName: string;
-    activeChildrenCount: number;
-    capacityLimit: number;
-  }
-) {
-  if (input.activeChildrenCount <= input.capacityLimit) {
-    return null;
-  }
-
-  const result = await createTaskIfNotExists(tx, {
-    schoolId: input.schoolId,
-    actorUserId: input.actorUserId,
-    type: "GROUP_OVER_CAPACITY",
-    priority: "HIGH",
-    assigneeUserId: input.actorUserId,
-    relatedEntityType: "Group",
-    relatedEntityId: input.groupId,
-    groupId: input.groupId,
-    title: `Группа "${input.groupName}" переполнена`,
-    description: `Активных детей: ${input.activeChildrenCount}. Лимит: ${input.capacityLimit}.`
-  });
-
-  return result.task;
 }
 
 async function assertTaskReferences(tx: Prisma.TransactionClient, schoolId: string, input: CreateManualTaskInput) {
@@ -819,29 +764,10 @@ async function autoCloseResolvedTasks(tx: Prisma.TransactionClient, currentUser:
     comment: "Автозакрытие: допуск восстановлен."
   })).count;
 
-  const groupTasks = await tx.task.findMany({
-    where: {
-      schoolId: currentUser.schoolId,
-      type: "GROUP_OVER_CAPACITY",
-      relatedEntityType: "Group",
-      status: { in: OPEN_TASK_STATUSES }
-    },
-    select: { relatedEntityId: true }
-  });
-  const groups = await tx.trainingGroup.findMany({
-    where: { id: { in: groupTasks.map((task) => task.relatedEntityId).filter(Boolean) as string[] } },
-    select: { id: true, capacityLimit: true, children: { select: { id: true, status: true } } }
-  });
-  const resolvedGroups = groups.filter((group) => countActiveChildren(group.children) <= group.capacityLimit);
   closedCount += (await closeTasksByCondition(tx, {
-    schoolId: currentUser.schoolId,
-    actorUserId: currentUser.id,
-    where: {
-      type: "GROUP_OVER_CAPACITY",
-      relatedEntityType: "Group",
-      relatedEntityId: { in: resolvedGroups.map((group) => group.id) }
-    },
-    comment: "Автозакрытие: группа больше не переполнена."
+    schoolId: currentUser.schoolId, actorUserId: currentUser.id,
+    where: { type: "GROUP_OVER_CAPACITY" },
+    comment: "Лимит мест в группах отменён."
   })).count;
 
   const trialTasks = await tx.task.findMany({
@@ -915,38 +841,6 @@ async function createChildrenWithoutActiveSubscriptionTasks(
       groupId: child.currentGroupId,
       title: `Нет активного абонемента: ${child.fullName}`,
       description: child.currentGroup?.name ?? null
-    });
-    createdCount += Number(result.created);
-  }
-
-  return createdCount;
-}
-
-async function createOverCapacityTasks(tx: Prisma.TransactionClient, currentUser: CurrentUser, adminUserId: string | null) {
-  const groups = await tx.trainingGroup.findMany({
-    where: { schoolId: currentUser.schoolId, status: "ACTIVE" },
-    select: { id: true, name: true, capacityLimit: true, children: { select: { id: true, status: true } } }
-  });
-  let createdCount = 0;
-
-  for (const group of groups) {
-    const activeChildrenCount = countActiveChildren(group.children);
-
-    if (activeChildrenCount <= group.capacityLimit) {
-      continue;
-    }
-
-    const result = await createTaskIfNotExists(tx, {
-      schoolId: currentUser.schoolId,
-      actorUserId: currentUser.id,
-      type: "GROUP_OVER_CAPACITY",
-      priority: "HIGH",
-      assigneeUserId: adminUserId,
-      relatedEntityType: "Group",
-      relatedEntityId: group.id,
-      groupId: group.id,
-      title: `Группа "${group.name}" переполнена`,
-      description: `Активных детей: ${activeChildrenCount}. Лимит: ${group.capacityLimit}.`
     });
     createdCount += Number(result.created);
   }

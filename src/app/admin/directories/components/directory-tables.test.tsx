@@ -27,6 +27,14 @@ const group = {
 };
 
 describe("group address editing", () => {
+  it("shows actual headcount without capacity denominator or overflow styling", () => {
+    const legacy = { ...group, activeChildrenCount: 60, capacityLimit: 1, isOverCapacity: true };
+    render(<DirectoryTables groups={[legacy]} coaches={[]} childRows={[]} />);
+    const count = screen.getByText("60");
+    expect(screen.getByRole("columnheader", { name: "Активных детей" })).toBeTruthy();
+    expect(screen.queryByText("60/1")).toBeNull();
+    expect(count.closest("tr")?.className).not.toContain("fff9ec");
+  });
   it("asks for confirmation before changing one group address", async () => {
     const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ group: { id: group.id } }) });
     vi.stubGlobal("fetch", request);
