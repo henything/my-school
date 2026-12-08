@@ -16,7 +16,6 @@ type AnalyticsGroupRecord = {
   id: string;
   name: string;
   status: string;
-  capacityLimit: number;
   branch: { name: string };
   mainCoach: { id: string; user: { displayName: string } };
   children: Array<{ id: string; status: string }>;
@@ -129,8 +128,6 @@ export async function getAnalyticsDashboard(currentUser: CurrentUser, filters: {
       branchName: group.branch.name,
       coachName: group.mainCoach.user.displayName,
       activeChildrenCount,
-      capacityLimit: group.capacityLimit,
-      fillPercent: percent(activeChildrenCount, group.capacityLimit),
       receiptAmountKopeks,
       debtAmountKopeks
     };
@@ -159,7 +156,6 @@ export async function getAnalyticsDashboard(currentUser: CurrentUser, filters: {
 
   const totalReceiptAmountKopeks = receipt.grossKopeks;
   const totalDebtAmountKopeks = sum(invoices, (invoice) => Math.max(0, invoice.amountKopeks - invoice.paidAmountKopeks));
-  const totalCapacity = sum(activeGroups, (group) => group.capacityLimit);
   const paidSubscriptionCount = subscriptions.filter((subscription) => subscription.paymentStatus === "PAID").length;
   const debtorCount = new Set(invoices.filter((invoice) => invoice.amountKopeks > invoice.paidAmountKopeks).map((invoice) => invoice.parentId)).size;
   const debt = summarizeDebt(invoices);
@@ -172,8 +168,6 @@ export async function getAnalyticsDashboard(currentUser: CurrentUser, filters: {
       totalReceiptAmountKopeks,
       totalDebtAmountKopeks,
       totalActiveChildren,
-      totalCapacity,
-      fillPercent: percent(totalActiveChildren, totalCapacity),
       paidPercent: percent(paidSubscriptionCount, subscriptions.length),
       debtorCount,
       ...debt,

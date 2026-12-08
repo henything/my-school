@@ -85,7 +85,6 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <MetricCard label="После удержаний" value={analytics.receipt.netKopeks === null ? "Нет данных" : money(analytics.receipt.netKopeks)} detail="платежи за вычетом комиссии ЮKassa; дата выплаты на счёт может отличаться" icon={WalletCards} tone="info" />
         <MetricCard label="Общая непогашенная сумма" value={money(analytics.totals.totalDebtAmountKopeks)} detail="ожидает оплаты и просрочено · за все месяцы" icon={WalletCards} tone={analytics.totals.totalDebtAmountKopeks > 0 ? "danger" : "success"} />
         <MetricCard label="Общее кол-во человек" value={analytics.totals.totalActiveChildren.toString()} detail="активные дети сейчас" icon={UsersRound} tone="info" />
-        <MetricCard label="Наполняемость групп" value={`${analytics.totals.fillPercent}%`} detail="текущая загрузка" icon={Percent} tone="warning" />
       </section>
       {analytics.receipt.unknownFeeCount > 0 ? <p className="rounded-lg border border-[var(--danger)]/30 bg-white p-4 text-sm font-semibold text-[var(--danger)]">У {analytics.receipt.unknownFeeCount} платежей ЮKassa нет достоверной суммы после удержаний. Комиссия и итог не рассчитаны; проверьте данные этих платежей.</p> : null}
       <Link href="/admin/attendance-report" className="w-fit rounded-lg border border-[var(--line)] bg-white px-4 py-3 text-sm font-bold">Отчёт по посещаемости и выгрузка Excel →</Link>
@@ -111,7 +110,6 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
               <th>Филиал</th>
               <th>Тренер</th>
               <th>Людей</th>
-              <th>Наполняемость</th>
               <th>Оплатили за период</th>
               <th>Долг сейчас</th>
             </tr>
@@ -123,14 +121,13 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
                 <td>{group.branchName}</td>
                 <td>{group.coachName}</td>
                 <td className="font-semibold">
-                  {group.activeChildrenCount}/{group.capacityLimit}
+                  {group.activeChildrenCount}
                 </td>
-                <td className="font-semibold">{group.fillPercent}%</td>
                 <td>{money(group.receiptAmountKopeks)}</td>
                 <td className={group.debtAmountKopeks > 0 ? "font-bold text-[var(--danger)]" : undefined}>{money(group.debtAmountKopeks)}</td>
               </tr>
             ))}
-            {analytics.groupRows.length === 0 ? <EmptyTableRow colSpan={7} label="Группы пока не созданы." /> : null}
+            {analytics.groupRows.length === 0 ? <EmptyTableRow colSpan={6} label="Группы пока не созданы." /> : null}
           </tbody>
         </table>
       </DataPanel>

@@ -20,9 +20,7 @@ type Group = {
   address: string | null;
   addressOverride: string | null;
   status: string;
-  capacityLimit: number;
   activeChildrenCount: number;
-  isOverCapacity: boolean;
   branch: { name: string; address: string | null };
   mainCoach: { id: string; displayName: string };
 };
@@ -101,9 +99,8 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
     [addressFilter, childRows, groupFilter, normalizedQuery, statusFilter]
   );
 
-  const overCapacityCount = groups.filter((group) => group.isOverCapacity).length;
   const childrenWithoutGroupCount = childRows.filter((child) => !child.currentGroup).length;
-  const attentionCount = childRows.filter((child) => child.admissionStatus !== "ADMITTED" || child.status !== "ACTIVE").length + overCapacityCount;
+  const attentionCount = childRows.filter((child) => child.admissionStatus !== "ADMITTED" || child.status !== "ACTIVE").length;
   const filteredTotal = filteredGroups.length + filteredChildren.length;
   const totalEntries = groups.length + childRows.length;
 
@@ -208,13 +205,13 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
                   <th>Адрес</th>
                   <th>Тренер</th>
                   <th>Статус</th>
-                  <th>Заполненность</th>
+                  <th>Активных детей</th>
                   <th>Действия</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredGroups.map((group) => (
-                  <tr key={group.id} className={group.isOverCapacity ? "bg-[#fff9ec]" : undefined}>
+                  <tr key={group.id}>
                     <td className="font-semibold">{group.name}</td>
                     <td>{group.branch.name}</td>
                     <td>
@@ -227,8 +224,8 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
                       <StatusBadge status={group.status} />
                     </td>
                     <td>
-                      <span className={group.isOverCapacity ? "font-bold text-[var(--warning)]" : "font-semibold"}>
-                        {group.activeChildrenCount}/{group.capacityLimit}
+                      <span className="font-semibold">
+                        {group.activeChildrenCount}
                       </span>
                     </td>
                     <td><DirectoryLifecycle kind="groups" entry={group} /></td>

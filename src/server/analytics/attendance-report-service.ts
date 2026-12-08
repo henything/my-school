@@ -22,7 +22,7 @@ export async function getAttendanceReport(currentUser: CurrentUser, filters: { f
   const [groups, lessons, children] = await Promise.all([
     prisma.trainingGroup.findMany({
       where: { schoolId: currentUser.schoolId, id: filters.groupId || undefined, branchId: filters.branchId || undefined },
-      select: { id: true, name: true, capacityLimit: true, branchId: true, branch: { select: { name: true } }, children: { where: { status: "ACTIVE" }, select: { id: true } } },
+      select: { id: true, name: true, branchId: true, branch: { select: { name: true } }, children: { where: { status: "ACTIVE" }, select: { id: true } } },
       orderBy: [{ branch: { name: "asc" } }, { name: "asc" }]
     }),
     prisma.lesson.findMany({
@@ -69,7 +69,7 @@ export async function getAttendanceReport(currentUser: CurrentUser, filters: { f
   });
   return {
     from: fromKey, to: toKey, dates, rows,
-    groups: groups.map((group) => ({ id: group.id, name: group.name, branchId: group.branchId, branchName: group.branch.name, activeChildren: group.children.length, capacity: group.capacityLimit })),
+    groups: groups.map((group) => ({ id: group.id, name: group.name, branchId: group.branchId, branchName: group.branch.name, activeChildren: group.children.length })),
     ignoredUngroupedChildren: children.filter((child) => child.currentGroupId === null && child.groupMemberships.length === 0 && child.attendanceRecords.length === 0 && child.convertedTrials.length === 0).length
   };
 }

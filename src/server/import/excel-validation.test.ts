@@ -5,6 +5,13 @@ import { buildExcelImportDraft } from "./excel-validation";
 type SheetRows = Record<string, Array<Record<string, unknown>>>;
 
 describe("excel import validation", () => {
+  it("accepts legacy capacity columns but does not validate or import their obsolete values", async () => {
+    const rows = validWorkbookRows(); rows.Groups[0].capacity_limit = "больше не используется";
+    const draft = await buildExcelImportDraft(await workbookBuffer(rows), { hashPassword: async value => `hash:${value}` });
+    expect(draft.preview.canConfirm).toBe(true);
+    expect(draft.payload.groups[0]).not.toHaveProperty("capacityLimit");
+    expect(draft.issues.filter(issue => issue.severity === "ERROR")).toHaveLength(0);
+  });
   it("builds a confirmable preview for a valid workbook and keeps passwords hashed", async () => {
     const draft = await buildExcelImportDraft(await workbookBuffer(validWorkbookRows()), {
       hashPassword: async (password) => `hash:${password}`

@@ -27,6 +27,6 @@ export default async function AttendanceReportPage({ searchParams }: { searchPar
       {report.rows.map((row) => <tr key={`${row.groupId}:${row.childId}`}><td>{row.branchName}</td><td>{row.groupName}</td><td className="font-bold">{row.childName}</td>{report.dates.map((date) => <td key={date}>{row.byDate[date]}</td>)}</tr>)}
       {report.rows.length === 0 ? <tr><td colSpan={Math.max(3, report.dates.length + 3)}>Детей за выбранный период нет.</td></tr> : null}
     </tbody></table></section>
-    <section className="panel overflow-x-auto p-5"><h2 className="mb-3 text-lg font-bold">Загрузка групп сейчас</h2><table className="data-table"><thead><tr><th>Филиал</th><th>Группа</th><th>Детей</th><th>Мест</th></tr></thead><tbody>{report.groups.map((group) => <tr key={group.id}><td>{group.branchName}</td><td>{group.name}</td><td>{group.activeChildren}</td><td>{group.capacity}</td></tr>)}</tbody></table></section>
+    <section className="panel overflow-x-auto p-5"><h2 className="mb-3 text-lg font-bold">Загрузка групп сейчас</h2><table className="data-table"><thead><tr><th>Филиал</th><th>Группа</th><th>Детей</th></tr></thead><tbody>{report.groups.map((group) => <tr key={group.id}><td>{group.branchName}</td><td>{group.name}</td><td>{group.activeChildren}</td></tr>)}</tbody></table></section>
   </div>;
 }

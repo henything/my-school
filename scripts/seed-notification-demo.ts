@@ -45,7 +45,7 @@ async function main() {
     const coachUser = await createUser(logins[3], "COACH", "ТЕСТ · Тренер уведомлений");
     const coach = await tx.coachProfile.create({ data: { schoolId, userId: coachUser.id, notes: "Локальный тест разграничения доступа." } });
     const branch = await tx.branch.create({ data: { schoolId, name: "ТЕСТ · Филиал уведомлений", address: "Тестовый адрес" } });
-    const group = await tx.trainingGroup.create({ data: { schoolId, branchId: branch.id, mainCoachId: coach.id, name: "ТЕСТ · Группа уведомлений", capacityLimit: 20 } });
+    const group = await tx.trainingGroup.create({ data: { schoolId, branchId: branch.id, mainCoachId: coach.id, name: "ТЕСТ · Группа уведомлений" } });
     await tx.notificationSettings.create({ data: { schoolId, ...DEFAULT_NOTIFICATION_SETTINGS } });
 
     async function parent(name: string, permission?: string, userId?: string, active = true) {

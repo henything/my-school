@@ -6,10 +6,9 @@ import { assertGroupHasWeekday, ensureEnrollmentSubscriptions } from "@/server/c
 import { normalizeOptionalPhone } from "@/server/parents/phone";
 import { resolveFirstPaidLessonDate } from "@/server/children/enrollment-dates";
 import { setCurrentGroupMembership } from "@/server/children/group-membership";
-import { countActiveChildren } from "@/server/groups/capacity";
 import { ADMIN_ROLES, hasRole } from "@/server/rbac/rbac";
 import { dateToKey } from "@/server/schedule/generation";
-import { closeTasksByCondition, createTaskIfNotExists, ensureGroupOverCapacityTask } from "@/server/tasks/task-service";
+import { closeTasksByCondition, createTaskIfNotExists } from "@/server/tasks/task-service";
 import type { ConvertTrialInput, CreateTrialInput, UpdateTrialStatusInput } from "./schemas";
 import {
   assertTrialCanBeConverted,
@@ -19,7 +18,7 @@ import {
   trialNeedsProcessingTask
 } from "./rules";
 import { reservationDeadline, lessonStartsAt } from "./test-journey-rules";
-import { countUnclaimedInvites, ensureWalkInInvite } from "./enrollment-reservations";
+import { ensureWalkInInvite } from "./enrollment-reservations";
 
 const trialInclude = {
   lesson: {
@@ -34,7 +33,7 @@ const trialInclude = {
       substituteCoach: { select: { id: true, userId: true, user: { select: { displayName: true } } } }
     }
   },
-  group: { select: { id: true, name: true, capacityLimit: true } },
+  group: { select: { id: true, name: true } },
   coach: { select: { id: true, userId: true, user: { select: { displayName: true, login: true } } } },
   convertedChild: { select: { id: true, fullName: true, status: true } },
   signingPackage: { select: { status: true, method: true, contractStatus: true, consentStatus: true, errorMessage: true, sentAt: true, checkedAt: true } },
@@ -240,13 +239,6 @@ export async function updateTrialStatus(currentUser: CurrentUser, trialId: strin
       }
       if (nextStatus === "WANTS_TO_CONTINUE" && testJourney) {
         await tx.$queryRaw`SELECT "id" FROM "groups" WHERE "id" = ${existing.groupId}::uuid FOR UPDATE`;
-        const group = await tx.trainingGroup.findUniqueOrThrow({ where: { id: existing.groupId }, select: { capacityLimit: true } });
-        const [active, reserved] = await Promise.all([
-          tx.child.count({ where: { schoolId: currentUser.schoolId, currentGroupId: existing.groupId, status: "ACTIVE" } }),
-          tx.trialTestJourney.count({ where: { id: { not: testJourney.id }, paidAt: null, reserveExpiresAt: { gt: new Date() }, trial: { groupId: existing.groupId } } })
-        ]);
-        const invited = await countUnclaimedInvites(tx, existing.groupId);
-        if (active + reserved + invited >= group.capacityLimit) throw new Error("Свободных мест для резерва больше нет.");
         await tx.trialTestJourney.update({ where: { id: testJourney.id }, data: { reserveExpiresAt: reservationDeadline(new Date()) } });
       }
     }
@@ -422,22 +414,6 @@ export async function convertTrial(currentUser: CurrentUser, trialId: string, in
     });
 
     await closeTrialProcessingTask(tx, currentUser, updated, "Пробник конвертирован в ребёнка.");
-
-    const group = await tx.trainingGroup.findUnique({
-      where: { id: currentGroupId },
-      select: { id: true, name: true, capacityLimit: true, children: { select: { id: true, status: true } } }
-    });
-
-    if (group) {
-      await ensureGroupOverCapacityTask(tx, {
-        schoolId: currentUser.schoolId,
-        actorUserId: currentUser.id,
-        groupId: group.id,
-        groupName: group.name,
-        activeChildrenCount: countActiveChildren(group.children),
-        capacityLimit: group.capacityLimit
-      });
-    }
 
     await ensureEnrollmentSubscriptions(tx, currentUser, child.id, startDate, options?.confirmedEnrollment);
 

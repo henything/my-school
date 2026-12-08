@@ -14,13 +14,10 @@ import { hashPassword } from "@/server/auth/password";
 import { markInvoicePaidManually } from "@/server/billing/billing-service";
 import { dateToKey } from "@/server/schedule/generation";
 import { startTrialSigning } from "./trial-signing-service";
-import { countActiveChildren } from "@/server/groups/capacity";
-import { ensureGroupOverCapacityTask } from "@/server/tasks/task-service";
 import { firstPaidLessonAfter, lessonStartsAt, paymentDeadline, reservationDeadline } from "./test-journey-rules";
 import { convertTrial } from "./trial-service";
 import { createConfirmedEnrollment, enrollmentLessons, enrollmentScheduleInput, resolveEnrollmentStart } from "./confirmed-enrollment";
 import { syncTrialSigningByPackageId } from "./trial-signing-service";
-import { countUnclaimedInvites } from "./enrollment-reservations";
 import { activeBookingGroup, contextFor, assertBookingOpen, type JourneyMode } from "./journey-context";
 
 const parentSignupFields = {
@@ -73,37 +70,14 @@ async function bookableLessons(mode: JourneyMode) {
     orderBy: [{ lessonDate: "asc" }, { startTime: "asc" }],
     take: 400,
     include: { group: { select: {
-      name: true, capacityLimit: true,
+      name: true,
       branch: { select: { name: true } },
       scheduleTemplates: { where: { status: "ACTIVE" }, select: { weekday: true, startTime: true, validFrom: true, validUntil: true } }
     } } }
   });
   const availableRows = rows.filter((row) => row.group.scheduleTemplates.some((template) => templateMatchesLesson(template, row)));
-  const groupIds = [...new Set(availableRows.map((row) => row.groupId))];
-  const [activeChildren, openReservations, bookedTrials, enrollmentInvites] = await Promise.all([
-    prisma.child.groupBy({
-      by: ["currentGroupId"], where: { schoolId, status: "ACTIVE", currentGroupId: { in: groupIds } },
-      _count: { id: true }
-    }),
-    prisma.trialTestJourney.findMany({
-      where: { schoolId, paidAt: null, reserveExpiresAt: { gt: today }, trial: { groupId: { in: groupIds } } },
-      select: { trial: { select: { groupId: true } } }
-    }),
-    prisma.trialParticipant.groupBy({
-      by: ["lessonId"], where: { schoolId, lessonId: { in: rows.map((row) => row.id) }, status: "TRIAL_BOOKED" },
-      _count: { id: true }
-    }),
-    prisma.trialEnrollmentInvite.findMany({ where: { claimedAt: null, expiresAt: { gt: today }, trial: { schoolId, groupId: { in: groupIds }, status: "WANTS_TO_CONTINUE" } }, select: { trial: { select: { groupId: true } } } })
-  ]);
-  const activeByGroup = new Map(activeChildren.map((row) => [row.currentGroupId, row._count.id]));
-  const reservedByGroup = new Map<string, number>();
-  const bookedByLesson = new Map(bookedTrials.map((row) => [row.lessonId, row._count.id]));
-  for (const reservation of [...openReservations, ...enrollmentInvites]) {
-    reservedByGroup.set(reservation.trial.groupId, (reservedByGroup.get(reservation.trial.groupId) ?? 0) + 1);
-  }
   return availableRows
     .filter((row) => lessonStartsAt(row) > today && row.lessonDate <= latest &&
-      (activeByGroup.get(row.groupId) ?? 0) + (reservedByGroup.get(row.groupId) ?? 0) + (bookedByLesson.get(row.id) ?? 0) < row.group.capacityLimit &&
       availableRows.some((next) => next.groupId === row.groupId && next.lessonDate > row.lessonDate))
     .slice(0, 400)
     .map((row) => ({
@@ -185,13 +159,6 @@ async function registerJourney(raw: unknown, currentUser: CurrentUser, mode: Jou
     }
     if (lessonStartsAt(lesson) <= today) throw new Error("Пробное занятие уже началось. Выберите будущую дату.");
     await tx.$queryRaw`SELECT "id" FROM "groups" WHERE "id" = ${lesson.groupId}::uuid FOR UPDATE`;
-    const [activeChildren, reservations, bookedTrials] = await Promise.all([
-      tx.child.count({ where: { schoolId, currentGroupId: lesson.groupId, status: "ACTIVE" } }),
-      tx.trialTestJourney.count({ where: { schoolId, paidAt: null, reserveExpiresAt: { gt: today }, trial: { groupId: lesson.groupId } } }),
-      tx.trialParticipant.count({ where: { schoolId, lessonId: lesson.id, status: "TRIAL_BOOKED" } })
-    ]);
-    const invited = await countUnclaimedInvites(tx, lesson.groupId, today);
-    if (activeChildren + reservations + bookedTrials + invited >= lesson.group.capacityLimit) throw new Error("В выбранной группе сейчас нет свободного места.");
     const account = await tx.parentAccount.findFirstOrThrow({ where: { schoolId, userId: currentUser.id, status: "ACTIVE" }, include: { parent: true, user: true } });
     if (account.parent.fullName && account.parent.fullName.trim().toLocaleLowerCase("ru") !== input.parentName.trim().toLocaleLowerCase("ru")) {
       throw new Error("Используйте имя и фамилию своего кабинета.");
@@ -276,18 +243,10 @@ export async function confirmParentEnrollment(token: string, user: CurrentUser, 
       throw new Error("Документы уже отправлены. Администратор проверит согласованный старт перед выставлением счёта.");
     }
     await tx.$queryRaw`SELECT id FROM groups WHERE id = ${trial.groupId}::uuid FOR UPDATE`;
-    const group = await tx.trainingGroup.findFirstOrThrow({
+    await tx.trainingGroup.findFirstOrThrow({
       where: { id: trial.groupId, schoolId: current.schoolId, ...activeBookingGroup },
-      select: { capacityLimit: true }
+      select: { id: true }
     });
-    const now = new Date();
-    const [active, reserved, invited] = await Promise.all([
-      tx.child.count({ where: { schoolId: current.schoolId, currentGroupId: trial.groupId, status: "ACTIVE" } }),
-      tx.trialTestJourney.count({ where: { id: { not: current.id }, paidAt: null, reserveExpiresAt: { gt: now }, trial: { groupId: trial.groupId } } }),
-      countUnclaimedInvites(tx, trial.groupId, now)
-    ]);
-    if (active + reserved + invited >= group.capacityLimit) throw new Error("В группе нет свободного места. Обратитесь к администратору.");
-
     const start = await resolveEnrollmentStart(tx, trial, input);
     const invoiceId = await createConfirmedEnrollment(tx, admin, trial, current, start);
     await writeAuditLog({ schoolId: current.schoolId, actorUserId: user.id, action: "TRIAL_PAID_START_CONFIRMED",
@@ -383,13 +342,6 @@ export async function finalizeSignedTestJourneyByTrialId(trialId: string) {
   if (updated.reserveExpiresAt && updated.reserveExpiresAt < now) {
     await getPrisma().$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "groups" WHERE "id" = ${updated.trial.groupId}::uuid FOR UPDATE`;
-      const group = await tx.trainingGroup.findUniqueOrThrow({ where: { id: updated.trial.groupId }, select: { capacityLimit: true } });
-      const [active, reserved] = await Promise.all([
-        tx.child.count({ where: { schoolId: updated.schoolId, currentGroupId: updated.trial.groupId, status: "ACTIVE" } }),
-        tx.trialTestJourney.count({ where: { id: { not: updated.id }, paidAt: null, reserveExpiresAt: { gt: now }, trial: { groupId: updated.trial.groupId } } })
-      ]);
-      const invited = await countUnclaimedInvites(tx, updated.trial.groupId, now);
-      if (active + reserved + invited >= group.capacityLimit) throw new Error("Подпись получена после окончания резерва, но свободных мест сейчас нет. Нужна проверка администратора.");
       await tx.trialTestJourney.update({ where: { id: updated.id }, data: { reserveExpiresAt: dueAt } });
     });
   }
@@ -513,15 +465,7 @@ export async function simulateTestPayment(token: string, user: CurrentUser) {
     }
     await tx.child.update({ where: { id: childId }, data: { status: "ACTIVE" } });
     await tx.trialTestJourney.update({ where: { id: journey.id }, data: { paidAt } });
-    const group = await tx.trainingGroup.findUniqueOrThrow({
-      where: { id: journey.trial.groupId },
-      select: { id: true, name: true, capacityLimit: true, children: { select: { status: true } } }
-    });
-    await ensureGroupOverCapacityTask(tx, {
-      schoolId: journey.schoolId, actorUserId: admin.id,
-      groupId: group.id, groupName: group.name,
-      activeChildrenCount: countActiveChildren(group.children), capacityLimit: group.capacityLimit
-    });
+
   });
   const parent = await getPrisma().child.findUniqueOrThrow({ where: { id: journey.trial.convertedChildId }, select: { parentId: true, parent: { select: { account: { select: { status: true } } } } } });
   const invite = parent.parentId && parent.parent?.account?.status !== "ACTIVE" ? await createParentInvite(admin, { parentId: parent.parentId }) : null;
@@ -597,14 +541,6 @@ export async function activatePaidProductionJourney(invoiceId: string) {
     }
     await tx.child.update({ where: { id: invoice.childId }, data: { status: "ACTIVE" } });
     await tx.trialTestJourney.update({ where: { id: journey.id }, data: { paidAt } });
-    const group = await tx.trainingGroup.findUniqueOrThrow({
-      where: { id: journey.trial.groupId },
-      select: { id: true, name: true, capacityLimit: true, children: { select: { status: true } } }
-    });
-    await ensureGroupOverCapacityTask(tx, {
-      schoolId: journey.schoolId, actorUserId: admin.id,
-      groupId: group.id, groupName: group.name,
-      activeChildrenCount: countActiveChildren(group.children), capacityLimit: group.capacityLimit
-    });
+
   });
 }

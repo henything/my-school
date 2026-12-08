@@ -41,7 +41,6 @@ export type GroupImportRow = {
   name: string;
   branchCode: string;
   mainCoachCode: string;
-  capacityLimit: number;
   comment: string | null;
   status: "ACTIVE" | "INACTIVE" | "ARCHIVED";
 };
@@ -168,7 +167,7 @@ const SHEETS = {
   },
   Groups: {
     required: true,
-    columns: ["group_code", "group_name", "branch_code", "main_coach_code", "capacity_limit", "comment", "status"],
+    columns: ["group_code", "group_name", "branch_code", "main_coach_code", "comment", "status"],
     requiredColumns: ["group_code", "group_name", "branch_code", "main_coach_code"]
   },
   Parents: {
@@ -451,7 +450,6 @@ function parseGroups(sheet: ParsedSheet, issues: ExcelImportIssue[]): GroupImpor
     name: requiredText(row, sheet, "group_name", "Название группы обязательно.", issues) ?? "",
     branchCode: requiredText(row, sheet, "branch_code", "Код филиала обязателен.", issues) ?? "",
     mainCoachCode: requiredText(row, sheet, "main_coach_code", "Код основного тренера обязателен.", issues) ?? "",
-    capacityLimit: parseInteger(row, "capacity_limit", 15, issues),
     comment: optionalText(row, "comment"),
     status: parseEnum(row, "status", ENTITY_STATUSES, "ACTIVE", issues, "Некорректный статус группы.")
   }));
@@ -817,23 +815,6 @@ function parseEnum<T extends readonly string[]>(row: ParsedRow, fieldName: strin
 
   addRowIssue(row, fieldName, `${message} Допустимо: ${allowed.join(", ")}.`, issues);
   return fallback;
-}
-
-function parseInteger(row: ParsedRow, fieldName: string, fallback: number, issues: ExcelImportIssue[]) {
-  const value = row.values[fieldName];
-
-  if (isEmpty(value)) {
-    return fallback;
-  }
-
-  const parsed = typeof value === "number" ? value : Number(String(value).trim());
-
-  if (!Number.isInteger(parsed) || parsed < 1) {
-    addRowIssue(row, fieldName, `${fieldName} должен быть положительным целым числом.`, issues);
-    return fallback;
-  }
-
-  return parsed;
 }
 
 function parseDate(row: ParsedRow, fieldName: string, required: boolean, issues: ExcelImportIssue[]) {

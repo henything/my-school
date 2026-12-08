@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { runTaskChecks } from "@/server/tasks/task-service";
+import { ensureWalkInInvite } from "./enrollment-reservations";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPrisma } from "@/server/db/prisma";
 import { ensureMonthlySubscriptionsForGroup, markInvoicePaidManually, runAdmissionStatusCheck } from "@/server/billing/billing-service";
 import { claimEnrollmentInvite, issueEnrollmentInvite, previewEnrollmentInvite } from "./enrollment-invite";
-import { confirmParentEnrollment, finalizeSignedTestJourneyByTrialId, simulateTestPayment, startTestSigning } from "./fdoc-full-cycle-test";
+import { registerTestJourney, confirmParentEnrollment, finalizeSignedTestJourneyByTrialId, simulateTestPayment, startTestSigning } from "./fdoc-full-cycle-test";
 
 const date = (key: string) => new Date(key + "T00:00:00Z");
 describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("confirmed self-enrollment with PostgreSQL", () => {
@@ -45,6 +48,51 @@ describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("confirmed self-enrollment w
     ));
     return { schoolId, admin, user, parent, child, coach, group, lessons };
   }
+
+  it("books a future trial above legacy capacity, keeps duplicate and inactive-group guards", async () => {
+    vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
+    const { schoolId, user, parent, coach, group, lessons } = await fixture();
+    await db().trainingGroup.update({ where: { id: group.id }, data: { capacityLimit: 1 } });
+    await db().child.createMany({ data: Array.from({ length: 2 }, (_, index) => ({ schoolId, parentId: parent.id, fullName: `Действующий ребёнок ${index}`, status: "ACTIVE" as const, currentGroupId: group.id })) });
+    await db().trialParticipant.create({ data: { schoolId, lessonId: lessons[5].id, groupId: group.id, coachId: coach.id, status: "TRIAL_BOOKED", childName: "Уже записан" } });
+    const input = { lessonId: lessons[5].id, parentName: parent.fullName!, childName: "Новый ребёнок", childBirthDate: "2021-01-01" };
+    const booked = await registerTestJourney(input, user);
+    expect(await db().trialTestJourney.findUnique({ where: { id: booked.token }, include: { trial: true } })).toMatchObject({ trial: { groupId: group.id, childName: input.childName } });
+    await expect(registerTestJourney(input, user)).rejects.toThrow("уже записан");
+    await db().trainingGroup.update({ where: { id: group.id }, data: { status: "INACTIVE" } });
+    await expect(registerTestJourney({ ...input, childName: "Другой новый ребёнок" }, user)).rejects.toThrow();
+  });
+
+  it("enrolls and issues walk-in invitations beyond the legacy limit without overflow tasks", async () => {
+    vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
+    const { schoolId, admin, user, parent, child, coach, group, lessons } = await fixture();
+    await db().trainingGroup.update({ where: { id: group.id }, data: { capacityLimit: 1 } });
+    await db().child.createMany({ data: Array.from({ length: 2 }, (_, index) => ({ schoolId, parentId: parent.id, fullName: `Уже занимается ${index}`, status: "ACTIVE" as const, currentGroupId: group.id })) });
+    const trial = await db().trialParticipant.create({ data: { schoolId, lessonId: lessons[0].id, groupId: group.id, coachId: coach.id, convertedChildId: child.id, status: "WANTS_TO_CONTINUE", trialAttended: true, childName: child.fullName, parentName: parent.fullName, parentPhone: parent.phone } });
+    const journey = await db().trialTestJourney.create({ data: { schoolId, trialId: trial.id, childBirthDate: date("2021-01-01"), tokenHash: randomUUID() } });
+    await confirmParentEnrollment(journey.id, user, { weekday: 0, startDate: "2026-11-17", expectedFirstDate: "2026-11-19" }, "TEST");
+    expect(await db().child.count({ where: { currentGroupId: group.id, status: "ACTIVE" } })).toBe(3);
+    const walkIn = await db().trialParticipant.create({ data: { schoolId, lessonId: lessons[0].id, groupId: group.id, coachId: coach.id, status: "WANTS_TO_CONTINUE", trialAttended: true, childName: "Следующий ребёнок" } });
+    const invite = await db().$transaction(tx => ensureWalkInInvite(tx, walkIn.id, group.id));
+    expect(invite.trialId).toBe(walkIn.id);
+    await issueEnrollmentInvite(admin, walkIn.id, { weekday: 0, startDate: "2026-11-17", expectedFirstDate: "2026-11-19" });
+    await runTaskChecks(admin);
+    expect(await db().task.count({ where: { schoolId, type: "GROUP_OVER_CAPACITY" } })).toBe(0);
+  });
+
+  it("closes only open legacy overflow tasks, preserving historical records", async () => {
+    const { schoolId, group } = await fixture();
+    const tasks = await Promise.all((["OPEN", "IN_PROGRESS", "CLOSED", "CANCELLED"] as const).map(status => db().task.create({ data: { schoolId, groupId: group.id, type: "GROUP_OVER_CAPACITY", priority: "HIGH", title: "Старое переполнение", status, closedComment: status === "CLOSED" ? "Прежнее решение" : null } })));
+    const other = await db().task.create({ data: { schoolId, type: "MANUAL_TASK", priority: "LOW", title: "Другая задача" } });
+    const migration = await readFile(new URL("../../../prisma/migrations/20261208000000_remove_group_capacity_tasks/migration.sql", import.meta.url), "utf8");
+    await db().$executeRawUnsafe(migration);
+    const rows = await db().task.findMany({ where: { id: { in: tasks.map(t => t.id) } } });
+    expect(rows.find(t => t.id === tasks[0].id)).toMatchObject({ status: "CLOSED", closedComment: "Лимит мест в группах отменён." });
+    expect(rows.find(t => t.id === tasks[1].id)?.closedAt).not.toBeNull();
+    expect(rows.find(t => t.id === tasks[2].id)?.closedComment).toBe("Прежнее решение");
+    expect(rows.find(t => t.id === tasks[3].id)?.status).toBe("CANCELLED");
+    expect((await db().task.findUniqueOrThrow({ where: { id: other.id } })).status).toBe("OPEN");
+  });
 
   it("creates distinct held monthly invoices, enrolls before payment, and opens both once on signature", async () => {
     const { schoolId, admin, user, parent, child, coach, group, lessons } = await fixture();
