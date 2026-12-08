@@ -100,8 +100,10 @@ export async function createYooKassaPayment(input: YooKassaPaymentInput) {
   return yooKassaPaymentSchema.parse(payload);
 }
 
-export async function getYooKassaPayment(paymentId: string, shopId: string, secretKey: string) {
-  const response = await fetch(`https://api.yookassa.ru/v3/payments/${paymentId}`, {
+export async function getYooKassaPayment(paymentId: string, shopId: string, secretKey: string, signal?: AbortSignal) {
+  const response = await fetch(`https://api.yookassa.ru/v3/payments/${encodeURIComponent(paymentId)}`, {
+    cache: "no-store",
+    signal: signal ?? AbortSignal.timeout(8000),
     headers: {
       Authorization: basicAuth(shopId, secretKey)
     }

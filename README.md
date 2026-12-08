@@ -53,6 +53,7 @@ The product goal for MVP v1 is to replace scattered Excel/chat operations with o
 | `12_DEVELOPMENT_SPECS_RU.md` | Backlog-ready development specs |
 | `13_TECH_STACK_DECISIONS_RU.md` | Accepted tech stack decision |
 | `14_PRD_MVP2_PARENT_PORTAL_AND_PAYMENTS_RU.md` | MVP-2 spec for parent cabinet and payments |
+| [Проверка оплаты перед напоминанием](docs/specs/notification-payment-refresh.md) | Сверка ЮKassa при обновлении уведомлений, защита отправки и критерии приёмки |
 | [Регистрация после пробного](docs/features/after-trial-registration.md) | Персональная ссылка, согласованный старт, подпись и оплата |
 | [Старт занятий и ежемесячные счета](docs/specs/trial-start-and-monthly-billing.md) | Правила платного старта, формирования счета и напоминаний |
 | [Спецификация регистрации после пробного](docs/specs/after-trial-parent-registration.md) | Правила приглашения, привязки карточек, резерва места и критерии проверки |
@@ -190,6 +191,12 @@ Defaults: disabled, first overdue day, 11:00 Moscow, a three-day repeat interval
 two reminders, then an admin task. Manual previews, confirmed VK bindings, a
 PostgreSQL delivery queue, delivery history and a parent notification page are included.
 See `15_NOTIFICATION_REQUIREMENTS_RU.md`.
+Every notification overview or parent-card refresh reconciles locally known pending
+YooKassa payments before reading invoice balances. Fully paid invoices lose their
+reminder action; partial payments leave only the remaining balance. Preview,
+confirmation and queue processing repeat the check. If payment cannot be verified,
+that family's reminder is blocked; queued checks retry after five minutes without
+consuming a VK send attempt. See the [acceptance scenarios](docs/specs/notification-payment-refresh.md).
 The disposable-database integration runner below also checks reminder settings.
 
 New online invoice payments use SBP through YooKassa (`payment_method_data.type = sbp`).

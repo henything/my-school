@@ -1,3 +1,4 @@
+import { PAYMENT_CHECK_ERROR, reconcilePendingInvoicePayments } from "@/server/payments/payment-service";
 import { contactMatchesProfile } from "@/lib/vk-profile";
 import { syncParentVkContact } from "./contact-sync";
 import { randomUUID } from "node:crypto";
@@ -66,6 +67,7 @@ export async function resolveNotificationContact(user: CurrentUser, parentId: st
 
 export async function reminderPreview(user: CurrentUser, parentId: string, now = new Date()) {
   assertRole(user, ADMIN_ROLES);
+  if ((await reconcilePendingInvoicePayments(user.schoolId, parentId)).has(parentId)) throw new Error(PAYMENT_CHECK_ERROR);
   await syncParentVkContact(user.schoolId, parentId, user.id);
   return getPrisma().$transaction(async tx => {
     await lockNotificationSchool(tx, user.schoolId);
@@ -93,6 +95,8 @@ export async function reminderPreview(user: CurrentUser, parentId: string, now =
 
 export async function confirmReminder(user: CurrentUser, deliveryId: string, now = new Date()) {
   assertRole(user, ADMIN_ROLES);
+  const delivery = await getPrisma().notificationDelivery.findFirstOrThrow({ where: { id: deliveryId, schoolId: user.schoolId }, select: { parentId: true } });
+  if ((await reconcilePendingInvoicePayments(user.schoolId, delivery.parentId)).has(delivery.parentId)) throw new Error(PAYMENT_CHECK_ERROR);
   if (!vkConfiguration(user.schoolId).deliveryEnabled) throw new Error("Отправка VK выключена на сервере.");
   return getPrisma().$transaction(async tx => {
     await lockNotificationSchool(tx, user.schoolId);
@@ -126,6 +130,7 @@ export async function cancelReminder(user: CurrentUser, id: string) {
 
 export async function notificationOverview(user: CurrentUser, parentId?: string) {
   assertRole(user, ADMIN_ROLES);
+  const blockedParents = await reconcilePendingInvoicePayments(user.schoolId, parentId);
   const parents = await getPrisma().parent.findMany({ where: { schoolId: user.schoolId, archivedAt: null, mergedIntoParentId: null, ...(parentId ? { id: parentId } : {}) }, include: { notificationContact: true, invoices: true, account: { select: { status: true } } }, orderBy: { fullName: "asc" } });
   const history = await getPrisma().notificationDelivery.findMany({ where: { schoolId: user.schoolId, ...(parentId ? { parentId } : {}), status: { not: "PREVIEW" } }, include: { parent: { select: { fullName: true } }, items: { include: { invoice: { select: { number: true } } } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50 });
   const now = new Date();
@@ -133,6 +138,7 @@ export async function notificationOverview(user: CurrentUser, parentId?: string)
     connection: vkConfiguration(user.schoolId),
     parents: parents.map(p => ({ id: p.id, fullName: p.fullName, vkProfileUrl: p.vkProfileUrl, vkSyncError: p.vkSyncError, vkSyncAttemptedAt: p.vkSyncAttemptedAt?.toISOString() ?? null, accountActive: p.account?.status === "ACTIVE",
       overdueCount: overdueInvoices(p.invoices, now).length,
+      paymentCheckError: blockedParents.has(p.id) ? PAYMENT_CHECK_ERROR : null,
       contact: p.notificationContact ? { vkUserId: p.notificationContact.vkUserId, sourceProfileKey: p.notificationContact.sourceProfileKey, permission: p.notificationContact.permission, confirmedAt: p.notificationContact.confirmedAt.toISOString() } : null })),
     history: history.map(d => ({ ...serializeDelivery(d), parentName: d.parent.fullName, invoiceNumbers: d.items.map(i => i.invoice.number) }))
   };

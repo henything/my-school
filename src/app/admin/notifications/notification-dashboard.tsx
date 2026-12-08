@@ -42,7 +42,8 @@ export function NotificationDashboard({ overview, showParents = true }: { overvi
           {p.vkSyncError ? <p className="text-xs text-[var(--danger)]">{p.vkSyncError}</p> : null}
           <p className="text-sm">Просроченных счетов: {p.overdueCount}</p>
           {!p.accountActive ? <p className="text-xs text-[var(--muted)]">Родительский кабинет не активирован</p> : null}
-          {p.overdueCount ? <ReminderButton parentId={p.id} /> : null}
+          {p.paymentCheckError ? <p role="alert" className="text-sm text-[var(--danger)]">{p.paymentCheckError}</p> : null}
+          {p.overdueCount && !p.paymentCheckError ? <ReminderButton parentId={p.id} /> : null}
         </div>)}
       </div>
       {!parents.length ? <p className="text-sm">Родители не найдены.</p> : null}

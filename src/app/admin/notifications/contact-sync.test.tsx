@@ -11,7 +11,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); };
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-const parent = { id: "parent", fullName: "Родитель", vkProfileUrl: "https://vk.ru/parent_name", vkSyncError: null, vkSyncAttemptedAt: null, accountActive: true, overdueCount: 0, contact: null };
+const parent = { id: "parent", fullName: "Родитель", vkProfileUrl: "https://vk.ru/parent_name", vkSyncError: null, vkSyncAttemptedAt: null, accountActive: true, overdueCount: 0, paymentCheckError: null, contact: null };
 
 function openEditor() { fireEvent.click(screen.getByRole("button", { name: "Изменить ссылку" })); }
 
