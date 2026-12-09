@@ -55,6 +55,7 @@ Group enrollment has no seat limit, including trial booking and after-trial regi
 | `12_DEVELOPMENT_SPECS_RU.md` | Backlog-ready development specs |
 | `13_TECH_STACK_DECISIONS_RU.md` | Accepted tech stack decision |
 | `14_PRD_MVP2_PARENT_PORTAL_AND_PAYMENTS_RU.md` | MVP-2 spec for parent cabinet and payments |
+| [Аналитика руководителя](16_ANALYTICS_REQUIREMENTS_RU.md) | Правила месячных показателей, детализация, фильтры и Excel |
 | [Проверка оплаты перед напоминанием](docs/specs/notification-payment-refresh.md) | Сверка ЮKassa при обновлении уведомлений, защита отправки и критерии приёмки |
 | [Регистрация после пробного](docs/features/after-trial-registration.md) | Персональная ссылка, согласованный старт, подпись и оплата |
 | [Старт занятий и ежемесячные счета](docs/specs/trial-start-and-monthly-billing.md) | Правила платного старта, формирования счета и напоминаний |
@@ -179,6 +180,37 @@ pnpm lint
 pnpm test
 pnpm build
 ```
+
+## Analytics
+
+Administrators and school owners use `/admin/analytics` for monthly finances,
+students, coaches, trials and attendance. Choose a month and optionally filter by
+branch, group or coach; the same filters apply to cards, drilldowns, the 12-month
+history and the Excel workbook. Click a card to inspect the students, invoices,
+payments or attendance records behind it. The page loads fresh data when opened;
+**Обновить** refreshes it without changing the filters. Existing attendance-report
+and discrepancy pages remain available from the dashboard.
+
+Cash receipts use the actual successful-payment date, including partial payments.
+YooKassa's actual retained fee and the amount after deductions remain separate;
+missing reliable provider income is shown as missing data, never a zero fee.
+Coach salary is 25% of a fully settled subscription invoice, allocated to the
+month of final payment even when the invoice covers earlier lessons. Partial
+payments do not accrue salary until the invoice is settled.
+
+Current-month flows run from the start of the month to the latest refresh; current
+debt and active students are measured at that refresh. Past months show flows for
+the month and balances/statuses at month end, using Moscow calendar boundaries.
+New students use their first paid-lesson enrollment date, and departures use the
+recorded status change. First payments after trials are counted in their payment
+month; the separate conversion percentage describes trials in the selected month.
+Group counts remain free of capacity limits.
+
+Historical status, enrollment or payment dates cannot be invented for older
+imported records. The dashboard and workbook display completeness warnings when
+source history is missing. Separate recalculation reporting is outside this
+analytics release; recorded amount changes still inform historical debt where
+sufficient audit history exists.
 
 ## Payments
 

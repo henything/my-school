@@ -31,9 +31,9 @@ try {
   return { child, invoice };
  }
  const unpaid = await fixture("01 Неоплаченный");
- const before = await getAnalyticsDashboard(admin,{from:"2026-11-01",to:"2026-11-30"});
- assert.equal(before.totals.totalDebtAmountKopeks,360000);
- assert.equal(before.coachRows.reduce((sum,row)=>sum+row.subscriptionAmountKopeks,0),360000);
+ const before = await getAnalyticsDashboard(admin);
+ assert.equal(before.metrics.find(metric => metric.key === "debt")!.value,360000);
+ assert.equal(before.coachRows.reduce((sum,row)=>sum+row.invoiceAmountKopeks,0),0);
  const lesson = await p.lesson.findFirstOrThrow({where:{groupId:group.id,lessonDate:date("2026-11-03")}});
  const attendance = await p.attendanceRecord.create({data:{childId:unpaid.child.id,lessonId:lesson.id,status:"PRESENT"}});
  const oldTask = await p.task.create({data:{schoolId:school.id,childId:unpaid.child.id,type:"BILLING_RECONCILIATION_REQUIRED",relatedEntityType:"BillingReconciliation:2026-11",relatedEntityId:unpaid.child.id,title:"QA старое напоминание",priority:"HIGH"}});
@@ -42,8 +42,8 @@ try {
  assert.equal(archived.status,"ARCHIVED");assert.equal(archived.currentGroup,null);
  assert.equal((await p.invoice.findUniqueOrThrow({where:{id:unpaid.invoice.id}})).status,"CANCELLED");
  assert.deepEqual(await p.attendanceRecord.findUniqueOrThrow({where:{id:attendance.id}}),attendance);
- const after = await getAnalyticsDashboard(admin,{from:"2026-11-01",to:"2026-11-30"});
- assert.equal(after.totals.totalDebtAmountKopeks,0);assert.equal(after.totals.debtorCount,0);assert.equal(after.coachRows.length,0);
+ const after = await getAnalyticsDashboard(admin);
+ assert.equal(after.metrics.find(metric => metric.key === "debt")!.value,0);assert.equal(after.metrics.find(metric => metric.key === "debtors")!.value,0);assert.equal(after.coachRows.length,0);
  assert.equal((await ensureMonthlySubscriptionsForGroup(admin,"2026-11",group.id)).createdCount,0);
  await updateChild(admin,unpaid.child.id,{status:"ARCHIVED"});
  await assert.rejects(markInvoicePaidManually(admin,unpaid.invoice.id,{comment:"QA"}),/Отменённый/);
@@ -59,7 +59,7 @@ try {
   assert.deepEqual(await p.payment.findMany({where:{childId:item.child.id}}),beforePayments);
   assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:item.child.id}}),1);
  }
- assert.equal((await getAnalyticsDashboard(admin,{from:"2026-11-01",to:"2026-11-30"})).totals.totalReceiptAmountKopeks,405000);
+ assert.equal((await getAnalyticsDashboard(admin)).metrics.find(metric => metric.key === "receipt")!.value,405000);
  console.log("PASS: paid/partially paid invoices and cash remain unchanged; one admin task per child, repeat is idempotent");
  const pending=await fixture("04 Оплата в процессе");
  await p.paymentAttempt.create({data:{schoolId:school.id,invoiceId:pending.invoice.id,parentId:pending.invoice.parentId,provider:"LOCAL_QA",amountKopeks:360000,status:"CREATED"}});
