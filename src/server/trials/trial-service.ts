@@ -1,3 +1,4 @@
+import { isTrialEnrollmentComplete } from "./completion";
 import type { Prisma } from "@/generated/prisma/client";
 import { writeAuditLog } from "@/server/audit/audit-service";
 import type { CurrentUser } from "@/server/auth/current-user";
@@ -121,7 +122,22 @@ export async function listTrials(currentUser: CurrentUser) {
     orderBy: [{ status: "asc" }, { createdAt: "desc" }]
   });
 
-  return trials.map(serializeTrial);
+  // Read actual invoice status: a journey timestamp can lag behind manual
+  // payments or remain populated after a refund. Keep history without mutating it.
+  const invoiceIds = trials.flatMap(t => t.testJourney?.invoiceId ? [t.testJourney.invoiceId] : []);
+  const childIds = trials.flatMap(t => !t.testJourney?.invoiceId && t.convertedChildId ? [t.convertedChildId] : []);
+  const invoices = invoiceIds.length || childIds.length ? await getPrisma().invoice.findMany({
+    where: { schoolId: currentUser.schoolId, OR: [{ id: { in: invoiceIds } }, { childId: { in: childIds } }] },
+    select: { id: true, childId: true, status: true, amountKopeks: true, paidAmountKopeks: true },
+    orderBy: [{ issuedAt: "asc" }, { id: "asc" }]
+  }) : [];
+  const byId = new Map(invoices.map(i => [i.id, i]));
+  const firstByChild = new Map<string, typeof invoices[number]>();
+  for (const invoice of invoices) if (!firstByChild.has(invoice.childId) && invoice.status !== "CANCELLED") firstByChild.set(invoice.childId, invoice);
+  return trials.map(trial => {
+    const invoice = trial.testJourney?.invoiceId ? byId.get(trial.testJourney.invoiceId) : firstByChild.get(trial.convertedChildId ?? "");
+    return { ...serializeTrial(trial), completed: isTrialEnrollmentComplete(trial.signingPackage?.status, invoice) };
+  });
 }
 
 export async function listCoachTrialFollowups(currentUser: CurrentUser) {

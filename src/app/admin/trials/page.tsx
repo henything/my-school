@@ -1,4 +1,4 @@
-import { UserRoundPlus } from "lucide-react";
+import { TrialCards } from "./components/trial-cards";
 import { CreateTrialForm, ConvertTrialForm, TransferTrialForm, TrialAttendanceButtons } from "@/app/admin/trials/components/trial-admin-forms";
 import { StatusBadge } from "@/components/badges";
 import { formatLessonDateTime } from "@/lib/date-format";
@@ -17,7 +17,7 @@ export default async function TrialsPage() {
   const currentUser = await requireRole(ADMIN_ROLES);
   const [trials, lessons, groups, children, parents] = await Promise.all([listTrials(currentUser), listLessons(currentUser), listGroups(currentUser), listChildren(currentUser), listParents(currentUser)]);
   const activeGroups = groups.filter((group) => group.status !== "ARCHIVED");
-  const pendingCount = trials.filter((trial) => trial.status === "TRIAL_ATTENDED" || trial.status === "TRIAL_NO_SHOW").length;
+  const pendingCount = trials.filter((trial) => !trial.completed && (trial.status === "TRIAL_ATTENDED" || trial.status === "TRIAL_NO_SHOW")).length;
 
   return (
     <div className="grid gap-6">
@@ -30,25 +30,18 @@ export default async function TrialsPage() {
         </div>
       </section>
 
-      <CreateTrialForm lessons={lessons} />
+      <details>
+        <summary className="w-fit cursor-pointer rounded-lg border border-[var(--line)] bg-white px-4 py-3 font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">Добавить пробника</summary>
+        <div className="mt-3"><CreateTrialForm lessons={lessons} /></div>
+      </details>
 
-      <section className="panel">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
-          <h2 className="flex items-center gap-2 text-lg font-bold">
-            <UserRoundPlus className="text-[var(--accent)]" aria-hidden="true" size={18} />
-            Список пробников
-          </h2>
-          <span className="text-sm font-semibold text-[var(--muted)]">{trials.length}</span>
-        </div>
-        {trials.length === 0 ? (
-          <p className="px-5 py-4 text-sm text-[var(--muted)]">Пробников пока нет.</p>
-        ) : (
-          <div className="grid gap-4 p-4">
-            {trials.map((trial) => {
+      <TrialCards items={trials.map((trial) => {
               const isClosed = trial.status === "TRANSFERRED_TO_ADMIN" || trial.status === "CONVERTED_TO_ACTIVE";
 
-              return (
-                <article key={trial.id} className={trial.status === "TRIAL_ATTENDED" || trial.status === "TRIAL_NO_SHOW" ? "rounded-lg border border-[#ffe08a] bg-[var(--yellow-soft)] p-4" : "rounded-lg border border-[var(--line)] bg-white p-4"}>
+              return { id: trial.id, childName: trial.childName, parentName: trial.parentName, phone: trial.parentPhone,
+                group: trial.group.name, date: formatLessonDateTime(trial.lesson.lessonDate, trial.lesson.startTime, trial.lesson.endTime),
+                status: trial.status, completed: trial.completed, detail: (
+                <article className={trial.status === "TRIAL_ATTENDED" || trial.status === "TRIAL_NO_SHOW" ? "rounded-lg border border-[#ffe08a] bg-[var(--yellow-soft)] p-4" : "rounded-lg border border-[var(--line)] bg-white p-4"}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="text-lg font-bold">{trial.childName ?? "Пробник без имени"}</h3>
@@ -58,7 +51,10 @@ export default async function TrialsPage() {
                         </span>
                         <span>{trial.group.name}</span>
                         <span>{trial.coach.displayName}</span>
+                        {trial.parentName ? <span>Родитель: {trial.parentName}</span> : null}
                         {trial.parentPhone ? <span>{trial.parentPhone}</span> : null}
+                        {trial.childAge != null ? <span>Возраст: {trial.childAge}</span> : null}
+                        {trial.parentVkUrl ? <span>ВК: {trial.parentVkUrl}</span> : null}
                         {trial.convertedChild ? <span>Ребёнок: {trial.convertedChild.fullName}</span> : null}
                       </div>
                       {trial.comment ? <p className="mt-2 text-sm text-[var(--muted)]">{trial.comment}</p> : null}
@@ -82,11 +78,8 @@ export default async function TrialsPage() {
                     <TransferTrialForm trialId={trial.id} disabled={isClosed} />
                   </div> : null}
                 </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
+              ) };
+            })} />
     </div>
   );
 }
