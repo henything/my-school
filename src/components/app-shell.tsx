@@ -9,15 +9,12 @@ import {
   CalendarDays,
   CreditCard,
   FileCheck2,
-  FileSpreadsheet,
   History,
   LayoutDashboard,
   ListChecks,
   MapPinned,
   Plane,
   RefreshCcw,
-  Rocket,
-  ShieldAlert,
   ShieldCheck,
   UserRoundPlus,
   Users,
@@ -154,22 +151,6 @@ export function AppShell({ user, area, children }: AppShellProps) {
               <History aria-hidden="true" size={16} />
               Аудит
             </Link>
-            {user.role === "SUPER_ADMIN" ? (
-              <>
-                <Link href="/admin/readiness" {...navLinkProps("/admin/readiness")}>
-                  <Rocket aria-hidden="true" size={16} />
-                  Readiness
-                </Link>
-                <Link href="/admin/stabilization" {...navLinkProps("/admin/stabilization")}>
-                  <ShieldAlert aria-hidden="true" size={16} />
-                  Стабилизация
-                </Link>
-                <Link href="/admin/import" {...navLinkProps("/admin/import")}>
-                  <FileSpreadsheet aria-hidden="true" size={16} />
-                  Excel import
-                </Link>
-              </>
-            ) : null}
           </div>
         </nav>
       ) : null}

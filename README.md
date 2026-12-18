@@ -36,6 +36,8 @@ The product goal for MVP v1 is to replace scattered Excel/chat operations with o
 
 Group enrollment has no seat limit, including trial booking and after-trial registration. See [acceptance scenarios](docs/specs/remove-group-capacity.md).
 
+Страницы Readiness, «Стабилизация» и Excel import удалены из административного интерфейса и навигации. Прежние адреса `/admin/readiness`, `/admin/stabilization` и `/admin/import` возвращают 404. Серверные проверки, API импорта и история загруженных данных сохранены.
+
 ## Key Documents
 
 | File | Purpose |
