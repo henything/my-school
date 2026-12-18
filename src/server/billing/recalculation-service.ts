@@ -170,7 +170,7 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
         }
       },
       invoices: {
-        include: { attempts: { select: { id: true } }, payments: { select: { id: true } }, billingAdjustmentApplications: { select: { id: true, amountKopeks: true } } },
+        include: { attempts: { select: { id: true, status: true } }, payments: { select: { id: true, status: true } }, billingAdjustmentApplications: { select: { id: true, amountKopeks: true } } },
         orderBy: { createdAt: "desc" }
       },
       lessonSnapshots: { select: { lessonId: true, lessonDate: true } },
@@ -245,8 +245,14 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
     paidAmountKopeks: invoice?.paidAmountKopeks ?? 0,
     existingAdjustmentsKopeks
   });
+  // Terminal unpaid checkout records are history, not evidence that money was received.
+  // Keep both sources guarded if a provider update has reached only one of them.
+  const paymentCount = (invoice?.payments.filter(payment => payment.status === "SUCCEEDED" || payment.status === "REFUNDED").length ?? 0) +
+    (invoice?.attempts.filter(attempt => attempt.status === "SUCCEEDED").length ?? 0);
+  const attemptCount = (invoice?.attempts.filter(attempt => ["CREATED", "REDIRECTED", "PENDING"].includes(attempt.status)).length ?? 0) +
+    (invoice?.payments.filter(payment => payment.status === "PENDING").length ?? 0);
   const creditSettledWithoutCash = invoice?.status === "PAID" && invoice.amountKopeks === 0 &&
-    invoice.paidAmountKopeks === 0 && invoice.payments.length === 0 && invoice.attempts.length === 0 && appliedCreditKopeks > 0;
+    invoice.paidAmountKopeks === 0 && paymentCount === 0 && attemptCount === 0 && appliedCreditKopeks > 0;
 
   const delta = nextLessonsCount - subscription.plannedLessonsCount;
   const nextBalance = subscription.child.cachedLessonBalance + delta;
@@ -270,8 +276,8 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
     activeInvoicesCount,
     invoiceStatus: invoice?.status ?? null,
     paidAmountKopeks: invoice?.paidAmountKopeks ?? 0,
-    paymentCount: invoice?.payments.length ?? 0,
-    attemptCount: invoice?.attempts.length ?? 0,
+    paymentCount,
+    attemptCount,
     nextLessonsCount,
     nextInvoiceAmountKopeks,
     nextBalance,
