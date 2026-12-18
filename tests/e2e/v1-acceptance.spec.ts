@@ -236,8 +236,13 @@ test("v1 core flow: roles, schedule, coach attendance, deductions, debt without 
 
     await page.goto("/admin/operations");
     await expect(page.getByRole("heading", { name: "Операционный центр" })).toBeVisible();
-    await page.goto("/admin/readiness");
-    await expect(page.getByRole("heading", { name: "Готовность к пилоту" })).toBeVisible();
+    for (const route of ["/admin/readiness", "/admin/stabilization", "/admin/import"]) {
+      await expect(page.locator(`nav a[href="${route}"]`)).toHaveCount(0);
+    }
+    for (const route of ["/admin/readiness", "/admin/stabilization", "/admin/import"]) {
+      const response = await page.goto(route);
+      expect(response?.status()).toBe(404);
+    }
   } finally {
     await coachContext.close();
     await adminApi.dispose();
