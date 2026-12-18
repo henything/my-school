@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@/generated/prisma/client";
+import type { PaymentAttemptStatus, PaymentRecordStatus } from "@/generated/prisma/enums";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { applyRecalculationInTransaction, getRecalculationPreviewInTransaction } from "./recalculation-service";
 
@@ -7,7 +8,7 @@ vi.mock("@/server/audit/audit-service", () => ({ writeAuditLog: vi.fn(async () =
 const date = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const admin: CurrentUser = { id: "admin", schoolId: "school", login: "admin", displayName: "Admin", role: "ADMIN" };
 
-function fixture(input: { previous: number; next: number; appliedCredit?: number; makeup?: number; discount?: boolean; paid?: boolean; cashPaid?: number; attempts?: number }) {
+function fixture(input: { previous: number; next: number; appliedCredit?: number; makeup?: number; discount?: boolean; paid?: boolean; cashPaid?: number; attempts?: number; paymentStatuses?: PaymentRecordStatus[]; attemptStatuses?: PaymentAttemptStatus[] }) {
   const unit = input.discount ? 40500 : 45000;
   const applications = input.appliedCredit ? [{ id: "old-application", amountKopeks: input.appliedCredit }] : [];
   const invoice = {
@@ -15,8 +16,8 @@ function fixture(input: { previous: number; next: number; appliedCredit?: number
     createdAt: date("2026-11-01"), dueDate: date("2026-11-10"),
     amountKopeks: Math.max(0, (input.previous - (input.makeup ?? 0)) * unit - (input.appliedCredit ?? 0)),
     status: input.paid ? "PAID" : "ISSUED", paidAmountKopeks: input.cashPaid ?? 0,
-    payments: input.cashPaid ? [{ id: "cash" }] : [],
-    attempts: Array.from({ length: input.attempts ?? 0 }, (_, i) => ({ id: `attempt-${i}` })),
+    payments: (input.paymentStatuses ?? (input.cashPaid ? ["SUCCEEDED"] : [])).map((status, i) => ({ id: `payment-${i}`, status })),
+    attempts: (input.attemptStatuses ?? Array.from({ length: input.attempts ?? 0 }, () => input.paid ? "SUCCEEDED" as const : "PENDING" as const)).map((status, i) => ({ id: `attempt-${i}`, status })),
     billingAdjustmentApplications: applications
   };
   const lessons = Array.from({ length: input.next }, (_, i) => ({ id: `lesson-${i}`, groupId: "group", lessonDate: date(`2026-11-${String(i + 2).padStart(2, "0")}`) }));
@@ -62,6 +63,56 @@ function fixture(input: { previous: number; next: number; appliedCredit?: number
 }
 
 describe("credit preserving invoice recalculation", () => {
+  it.each([
+    { paymentStatuses: ["CANCELLED"], attemptStatuses: ["CANCELLED"] },
+    { paymentStatuses: ["FAILED"], attemptStatuses: ["FAILED"] },
+    { paymentStatuses: [], attemptStatuses: ["EXPIRED"] }
+  ] satisfies Array<{ paymentStatuses: PaymentRecordStatus[]; attemptStatuses: PaymentAttemptStatus[] }>)("allows preview and application after terminal unpaid checkout: %j", async (statuses) => {
+    const f = fixture({ previous: 9, next: 8, ...statuses });
+    expect(await getRecalculationPreviewInTransaction(f.tx, admin, "sub")).toMatchObject({ canApply: true, blockReason: null, paidAmountKopeks: 0 });
+    await f.apply();
+    expect(f.invoice).toMatchObject({ amountKopeks: 360000, paidAmountKopeks: 0, status: "ISSUED" });
+    expect(f.invoice.payments.map(row => row.status)).toEqual(statuses.paymentStatuses);
+    expect(f.invoice.attempts.map(row => row.status)).toEqual(statuses.attemptStatuses);
+  });
+
+  it.each(["CREATED", "REDIRECTED", "PENDING"] as const)("keeps %s attempts blocked even alongside cancelled checkout", async (status) => {
+    const f = fixture({ previous: 9, next: 8, paymentStatuses: ["CANCELLED"], attemptStatuses: ["CANCELLED", status] });
+    await expect(f.apply()).rejects.toThrow("начата оплата");
+    expect(f.invoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("blocks a pending payment even when its attempt is already cancelled", async () => {
+    const f = fixture({ previous: 9, next: 8, paymentStatuses: ["PENDING"], attemptStatuses: ["CANCELLED"] });
+    await expect(f.apply()).rejects.toThrow("начата оплата");
+    expect(f.invoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(["SUCCEEDED", "REFUNDED"] as const)("preserves the guard for %s payment history even with a zero paid total", async (status) => {
+    const f = fixture({ previous: 9, next: 8, paymentStatuses: [status], attemptStatuses: ["CANCELLED"] });
+    await expect(f.apply()).rejects.toThrow("уже была оплата");
+    expect(f.invoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("blocks a succeeded attempt even before a payment record is available", async () => {
+    const f = fixture({ previous: 9, next: 8, attemptStatuses: ["SUCCEEDED"] });
+    await expect(f.apply()).rejects.toThrow("уже была оплата");
+    expect(f.invoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("reports unchanged calculations instead of payment after cancelled checkout", async () => {
+    const f = fixture({ previous: 7, next: 7, paymentStatuses: ["CANCELLED"], attemptStatuses: ["CANCELLED"] });
+    f.subscription.lessonSnapshots = Array.from({ length: 7 }, (_, i) => ({ lessonId: `lesson-${i}`, lessonDate: date(`2026-11-${String(i + 2).padStart(2, "0")}`) }));
+    expect(await getRecalculationPreviewInTransaction(f.tx, admin, "sub")).toMatchObject({ canApply: false, blockReason: "Абонемент и счёт уже соответствуют расписанию." });
+  });
+
+  it("keeps cashless credit settlement recalculable after cancelled checkout", async () => {
+    const f = fixture({ previous: 4, next: 8, appliedCredit: 180000, paid: true, paymentStatuses: ["CANCELLED"], attemptStatuses: ["EXPIRED"] });
+    expect(await getRecalculationPreviewInTransaction(f.tx, admin, "sub")).toMatchObject({ canApply: true, creditSettledWithoutCash: true });
+    await f.apply();
+    expect(f.invoice).toMatchObject({ status: "ISSUED", amountKopeks: 180000, paidAmountKopeks: 0 });
+  });
+
   it("locks the child before subscription/invoice and refuses to revive archived invoices", async () => {
     const f = fixture({ previous: 9, next: 8 });
     await f.apply();
