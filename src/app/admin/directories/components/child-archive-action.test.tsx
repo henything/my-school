@@ -11,7 +11,8 @@ it("explains financial consequences, allows cancelling, and archives without a m
   vi.stubGlobal("fetch", request);
   render(<ChildArchiveAction childId="child" childName="Ребёнок" status="ACTIVE" />);
   fireEvent.click(screen.getByRole("button", { name: "Архивировать Ребёнок" }));
-  expect(screen.getByText(/Неоплаченные счета отменятся/)).toBeTruthy();
+  expect(screen.getByText(/Все открытые счета аннулируются/)).toBeTruthy();
+  expect(screen.getByText(/Полученные деньги сохранятся в истории и приходе/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
   expect(request).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Архивировать Ребёнок" }));

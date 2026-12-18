@@ -13,6 +13,7 @@ describe('analytics access and query scope', () => {
     const result = await getAnalyticsDashboard(user, { month: '2026-12' }, new Date('2026-12-20T12:00:00Z'));
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
     expect(findMany).toHaveBeenCalledTimes(9);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ action: { in: expect.arrayContaining(['INVOICE_CANCELLED_ON_CHILD_ARCHIVE']) } }) }));
     for (const [query] of findMany.mock.calls as unknown as Array<[{ where: Record<string, unknown> }]>) {
       expect(query.where.schoolId === 'school-a' || (query.where.lesson as { schoolId?: string })?.schoolId === 'school-a').toBe(true);
     }

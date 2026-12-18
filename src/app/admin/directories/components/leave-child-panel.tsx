@@ -93,13 +93,13 @@ export function LeaveChildPanel({ childId, status }: { childId: string; status: 
 
   return (
     <>
-      <Button type="button" variant="secondary" onClick={show}>Расчёт ухода</Button>
+      <Button type="button" variant="secondary" size="sm" className="max-w-64" onClick={show}>Завершить занятия с перерасчётом</Button>
       {open ? createPortal(
         <div className="fixed inset-0 z-50 grid place-items-center bg-[rgba(22,34,30,0.4)] p-4">
-          <div role="dialog" aria-modal="true" aria-label="Расчёт при уходе ребёнка" className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-5 shadow-xl">
+          <div role="dialog" aria-modal="true" aria-label="Завершить занятия с перерасчётом" className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-5 shadow-xl">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-xl font-bold">Расчёт ухода: {settlement?.childName ?? "ребёнок"}</h3>
+                <h3 className="text-xl font-bold">Завершить занятия с перерасчётом: {settlement?.childName ?? "ребёнок"}</h3>
                 <p className="mt-1 text-sm text-[var(--muted)]">{settlement?.currentGroup?.name ?? "Без текущей группы"}</p>
               </div>
               <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Закрыть</Button>

@@ -445,7 +445,7 @@ export async function updateChild(currentUser: CurrentUser, childId: string, inp
     }
 
     if (childUpdateData.status === "LEFT" && existing.status !== "LEFT") {
-      throw new Error("Для статуса «Ушёл» используйте действие «Расчёт ухода» в карточке ребёнка: оно проверит табели и счета.");
+      throw new Error("Для статуса «Ушёл» выберите «Завершить занятия с перерасчётом» в карточке ребёнка: действие проверит табели и счета.");
     }
 
     if (requiresChildStatusChangeComment(existing.status, childUpdateData.status) && !statusChangeComment) {
@@ -489,9 +489,8 @@ export async function updateChild(currentUser: CurrentUser, childId: string, inp
       await archiveChildBilling(tx, currentUser, existing, statusChangeComment ?? "Архивация ребёнка");
       await closeTasksByCondition(tx, {
         schoolId: currentUser.schoolId, actorUserId: currentUser.id,
-        where: { childId, type: { in: ["BILLING_RECONCILIATION_REQUIRED", "CHILD_WITHOUT_ACTIVE_SUBSCRIPTION", "CHILD_NOT_ADMITTED", "CHILD_TOOK_CREDIT_LESSON"] },
-          OR: [{ relatedEntityType: null }, { relatedEntityType: { not: "ChildArchiveBilling" } }] },
-        comment: "Ребёнок архивирован; операционные напоминания закрыты. Финансовая проверка при архивации сохраняется отдельно."
+        where: { childId, type: { in: ["BILLING_RECONCILIATION_REQUIRED", "CHILD_WITHOUT_ACTIVE_SUBSCRIPTION", "CHILD_NOT_ADMITTED", "CHILD_TOOK_CREDIT_LESSON"] } },
+        comment: "Ребёнок архивирован; открытые счета аннулированы, операционные напоминания закрыты."
       });
     }
 
