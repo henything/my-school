@@ -129,7 +129,11 @@ export function calculateAnalytics(source: AnalyticsSource, filters: AnalyticsFi
   const eligibleSubscriptions = source.subscriptions.filter(subscription => subscription.createdAt < cutoff && dateDay(subscription.periodStart) <= day && dateDay(subscription.periodEnd) >= `${filters.month}-01` && allocations(1, subscription.childId, subscription).some(row => matchingGroup(row.groupId))).length;
   const paidSubscriptions = new Set<string>();
   const debtorIds = new Set<string>();
+  // Archive annulment removes the receivable from every report period; cash
+  // remains independently visible in receiptRows, including partial/late payments.
+  const archiveCancelledInvoices = new Set(audits.filter(audit => audit.entityType === 'Invoice' && audit.action === 'INVOICE_CANCELLED_ON_CHILD_ARCHIVE').map(audit => audit.entityId));
   for (const invoice of source.invoices) {
+    if (invoice.status === 'CANCELLED' && archiveCancelledInvoices.has(invoice.id)) continue;
     if (invoice.awaitingTrialSignature || invoice.issuedAt >= cutoff || invoice.status === 'DRAFT' || (invoice.cancelledAt && invoice.cancelledAt < cutoff) || (invoice.status === 'CANCELLED' && !invoice.cancelledAt)) continue;
     const related = [...(recalculations.get(invoice.id) ?? [])];
     let amount = invoice.amountKopeks;

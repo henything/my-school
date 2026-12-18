@@ -15,6 +15,21 @@ function fixture(): AnalyticsSource {
 function report(source: AnalyticsSource, month = '2026-12', extras = {}) { return calculateAnalytics(source, { month, branchId: '', coachId: '', groupId: '', ...extras }, now); }
 const value = (result: ReturnType<typeof report>, key: string) => result.metrics.find(metric => metric.key === key)!.value;
 describe('agreed analytics rules', () => {
+  it('removes archive-annulled invoices from every month while preserving received cash', () => {
+    const source = fixture();
+    source.invoices[0].status = 'CANCELLED';
+    source.invoices[0].cancelledAt = d('2026-12-18');
+    source.invoices[0].paidAmountKopeks = 200000;
+    source.invoices[0].paidAt = null;
+    source.audits.push({ entityId: 'i', entityType: 'Invoice', action: 'INVOICE_CANCELLED_ON_CHILD_ARCHIVE', oldValue: { status: 'PARTIALLY_PAID' }, newValue: { status: 'CANCELLED' }, createdAt: d('2026-12-18') });
+    for (const month of ['2026-11', '2026-12']) {
+      const result = report(source, month);
+      expect(value(result, 'receipt')).toBe(200000);
+      for (const key of ['debt', 'debtors', 'waiting', 'overdue', 'salary', 'paid']) expect(value(result, key)).toBe(0);
+      expect(result.coachRows).toEqual([]);
+    }
+  });
+
   it('counts cash when received and salary only in the month the whole invoice was paid', () => {
     const source = fixture();
     const november = report(source, '2026-11'), december = report(source);

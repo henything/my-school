@@ -414,7 +414,9 @@ async function applySucceededProviderPayment(payment: { amount: { value: string;
       where: { id: invoice.id },
       data: {
         paidAmountKopeks,
-        status: nextInvoiceStatus,
+        // A checkout opened before archiving may complete later. Record the cash
+        // without reviving the cancelled receivable or its analytics accrual.
+        status: invoice.status === "CANCELLED" ? "CANCELLED" : nextInvoiceStatus,
         paidAt: nextInvoiceStatus === "PAID" ? new Date() : null
       }
     });
@@ -427,7 +429,7 @@ async function applySucceededProviderPayment(payment: { amount: { value: string;
         description: "После архивации получена оплата через ЮKassa. Платёж сохранён. Проверьте сумму к возврату или зачёту; ребёнок автоматически не восстанавливается." });
     }
 
-    if (invoice.subscriptionId) {
+    if (invoice.subscriptionId && invoice.status !== "CANCELLED") {
       await tx.subscription.update({
         where: { id: invoice.subscriptionId },
         data: {
@@ -438,7 +440,7 @@ async function applySucceededProviderPayment(payment: { amount: { value: string;
       });
     }
 
-    if (nextInvoiceStatus === "PAID") {
+    if (nextInvoiceStatus === "PAID" && invoice.status !== "CANCELLED" && invoice.child.status !== "ARCHIVED") {
       await tx.child.update({
         where: { id: invoice.childId },
         data: {

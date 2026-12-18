@@ -55,19 +55,24 @@ try {
   const beforePayments=await p.payment.findMany({where:{childId:item.child.id}});
   await updateChild(admin,item.child.id,{status:"ARCHIVED",statusChangeComment:"QA"});
   await updateChild(admin,item.child.id,{status:"ARCHIVED"});
-  assert.deepEqual(await p.invoice.findUniqueOrThrow({where:{id:item.invoice.id}}),beforeInvoice);
+  const afterInvoice = await p.invoice.findUniqueOrThrow({where:{id:item.invoice.id}});
+  if (amount === 360000) assert.deepEqual(afterInvoice,beforeInvoice);
+  else assert.deepEqual(afterInvoice,{...beforeInvoice,status:"CANCELLED",cancelledAt:afterInvoice.cancelledAt,updatedAt:afterInvoice.updatedAt});
   assert.deepEqual(await p.payment.findMany({where:{childId:item.child.id}}),beforePayments);
-  assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:item.child.id}}),1);
+  assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:item.child.id}}),0);
  }
  assert.equal((await getAnalyticsDashboard(admin)).metrics.find(metric => metric.key === "receipt")!.value,405000);
- console.log("PASS: paid/partially paid invoices and cash remain unchanged; one admin task per child, repeat is idempotent");
+ console.log("PASS: partial remainder is annulled, cash and fully paid invoices preserved, no archive review task; repeats are idempotent");
  const pending=await fixture("04 Оплата в процессе");
  await p.paymentAttempt.create({data:{schoolId:school.id,invoiceId:pending.invoice.id,parentId:pending.invoice.parentId,provider:"LOCAL_QA",amountKopeks:360000,status:"CREATED"}});
  await updateChild(admin,pending.child.id,{status:"ARCHIVED",statusChangeComment:"QA"});
- assert.equal((await p.invoice.findUniqueOrThrow({where:{id:pending.invoice.id}})).status,"ISSUED");
+ assert.equal((await p.invoice.findUniqueOrThrow({where:{id:pending.invoice.id}})).status,"CANCELLED");
  assert.equal((await p.child.findUniqueOrThrow({where:{id:pending.child.id}})).status,"ARCHIVED");
- assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:pending.child.id}}),1);
- const future=await fixture("05 Будущее участие","2026-11-10");
+ assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:pending.child.id}}),0);
+ const future=await fixture("05 Будущее участие");
+ const futureStart = new Date(Date.now() + 7 * 86400000);
+ futureStart.setUTCHours(0,0,0,0);
+ await p.childGroupMembership.updateMany({where:{childId:future.child.id},data:{startDate:futureStart}});
  await updateChild(admin,future.child.id,{status:"ARCHIVED",statusChangeComment:"QA"});
  const membership=await p.childGroupMembership.findFirstOrThrow({where:{childId:future.child.id}});
  assert.equal(membership.endDate?.getTime(),membership.startDate.getTime());
@@ -96,9 +101,10 @@ try {
  await p.invoice.update({where:{id:makeupCase.invoice.id},data:{amountKopeks:315000}});
  await p.lessonBalanceTransaction.create({data:{schoolId:school.id,childId:makeupCase.child.id,subscriptionId:makeupCase.invoice.subscriptionId!,type:"MAKEUP_USED",balanceType:"MAKEUP_BALANCE",amount:-1,reason:"INVOICE_DISCOUNT"}});
  await updateChild(admin,makeupCase.child.id,{status:"ARCHIVED",statusChangeComment:"QA"});
- assert.equal((await p.invoice.findUniqueOrThrow({where:{id:makeupCase.invoice.id}})).status,"ISSUED");
- assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:makeupCase.child.id}}),1);
- console.log("PASS: consumed lesson compensation is preserved with archive review rather than silently lost");
+ assert.equal((await p.invoice.findUniqueOrThrow({where:{id:makeupCase.invoice.id}})).status,"CANCELLED");
+ assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:makeupCase.child.id}}),0);
+ assert.equal(await p.lessonBalanceTransaction.count({where:{childId:makeupCase.child.id,type:"MAKEUP_USED"}}),1);
+ console.log("PASS: invoice with used compensation is annulled without erasing its history or creating an archive review task");
  const transferred=await fixture("11 Перевод и смена старого расписания");
  const nextGroup=await p.trainingGroup.create({data:{schoolId:school.id,branchId:branch.id,mainCoachId:coach.id,name:"QA новая группа"}});
  await updateChild(admin,transferred.child.id,{currentGroupId:nextGroup.id});
@@ -127,10 +133,16 @@ try {
  try {await handleYooKassaWebhook({type:"notification",event:"payment.succeeded",object:providerPayment});}
  finally {globalThis.fetch=originalFetch;}
  assert.equal((await p.child.findUniqueOrThrow({where:{id:late.child.id}})).status,"ARCHIVED");
- assert.equal((await p.invoice.findUniqueOrThrow({where:{id:late.invoice.id}})).status,"PAID");
+ assert.equal((await p.invoice.findUniqueOrThrow({where:{id:late.invoice.id}})).status,"CANCELLED");
+ assert.equal((await p.invoice.findUniqueOrThrow({where:{id:late.invoice.id}})).paidAmountKopeks,360000);
  assert.equal(await p.payment.count({where:{invoiceId:late.invoice.id,status:"SUCCEEDED"}}),1);
  assert.equal(await p.task.count({where:{relatedEntityType:"ChildArchiveBilling",relatedEntityId:late.child.id}}),1);
- console.log("PASS: late provider confirmation preserves money, creates a review task and never reactivates archived child; provider HTTP is mocked locally");
+ const lateDashboard = await getAnalyticsDashboard(admin);
+ assert(lateDashboard.metrics.find(metric => metric.key === "receipt")!.rows.some(row => row.document === late.invoice.number));
+ assert(!lateDashboard.metrics.find(metric => metric.key === "salary")!.rows.some(row => row.id === late.invoice.id));
+ await handleYooKassaWebhook({type:"notification",event:"payment.succeeded",object:providerPayment});
+ assert.equal(await p.payment.count({where:{invoiceId:late.invoice.id,status:"SUCCEEDED"}}),1);
+ console.log("PASS: late provider confirmation preserves cash and annulled invoice status, excludes its salary, and never reactivates child; duplicate webhook is harmless");
  await fixture("00 Для ручной проверки");
  console.log("PASS: simultaneous payment/archive never loses money; roles and school boundaries enforced");
  console.log(JSON.stringify({login:admin.login,password:"Archive-QA-2026!",note:"LOCAL QA ONLY"}));

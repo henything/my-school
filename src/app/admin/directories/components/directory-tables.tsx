@@ -300,9 +300,9 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
                     </td>
                     <td className={child.admissionStatus !== "ADMITTED" ? "sticky right-0 z-10 border-l border-[var(--line)] bg-[var(--red-soft)]" : "sticky right-0 z-10 border-l border-[var(--line)] bg-white"}>
                       <div className="grid gap-2">
+                        <ChildArchiveAction childId={child.id} childName={child.fullName} status={child.status} />
                         <ChildTransferForm key={`${child.id}-${child.currentGroup?.id ?? "none"}`} childId={child.id} childName={child.fullName} currentGroupId={child.currentGroup?.id ?? ""} groups={groups} />
                         <LeaveChildPanel childId={child.id} status={child.status} />
-                        <ChildArchiveAction childId={child.id} childName={child.fullName} status={child.status} />
                       </div>
                     </td>
                   </tr>
