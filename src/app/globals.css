@@ -226,6 +226,129 @@ a {
   border-bottom: 0;
 }
 
+.children-directory-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.children-directory-table :is(th, td) {
+  min-width: 0;
+  padding: 16px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.children-directory-table th {
+  background: #f7faf6;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.children-directory-table tbody tr + tr {
+  border-top: 1px solid var(--line);
+}
+
+.children-directory-table .badge {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.children-directory-label {
+  display: none;
+}
+
+.children-directory-actions > button {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.children-directory-actions > button svg {
+  flex-shrink: 0;
+}
+
+/* WebKit can include the native select's intrinsic text width in its parent's
+   scroll area even when the select itself has already shrunk to fit. */
+.child-attendance-plan select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.child-attendance-plan-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.child-attendance-plan-fields > label {
+  flex: 1 1 10rem;
+}
+
+.child-attendance-plan-fields > button {
+  flex: 1 1 6rem;
+}
+
+@media (max-width: 1023px) {
+  .children-directory-table,
+  .children-directory-table tbody {
+    display: block;
+  }
+
+  .children-directory-table colgroup {
+    display: none;
+  }
+
+  .children-directory-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .children-directory-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    padding: 20px;
+  }
+
+  .children-directory-table tbody td {
+    display: block;
+    padding: 0;
+  }
+
+  .children-directory-table td[colspan] {
+    grid-column: 1 / -1;
+  }
+
+  .children-directory-label {
+    display: block;
+    margin-bottom: 8px;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .children-directory-table tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 main section,
 main article,
 main form,

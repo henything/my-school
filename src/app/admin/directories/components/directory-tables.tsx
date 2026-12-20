@@ -237,35 +237,34 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
           </div>
         </div>
 
-        <div className="panel">
+        <div className="panel" aria-labelledby="children-list-title">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
-            <h2 className="text-lg font-bold">Дети</h2>
+            <h2 id="children-list-title" className="text-lg font-bold">Дети</h2>
             <span className="text-sm font-semibold text-[var(--muted)]">{filteredChildren.length} из {childRows.length}</span>
           </div>
-          <div className="table-shell">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Ребёнок</th>
-                  <th>Родитель</th>
-                  <th>Группа</th>
-                  <th>Статус</th>
-                  <th>Допуск</th>
-                  <th>Переносы</th>
-                  <th>Дни посещения</th>
-                  <th className="sticky right-0 z-20 border-l border-[var(--line)] bg-[#f7faf6]">Перевод</th>
+          <div className="min-w-0">
+            <table className="children-directory-table" role="table" aria-label="Дети">
+              <colgroup><col style={{ width: "25%" }} /><col style={{ width: "23%" }} /><col style={{ width: "29%" }} /><col style={{ width: "23%" }} /></colgroup>
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">Ребёнок и родитель</th>
+                  <th role="columnheader" scope="col">Группа и статус</th>
+                  <th role="columnheader" scope="col">Дни посещения</th>
+                  <th role="columnheader" scope="col">Действия</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 {filteredChildren.map((child) => (
-                  <tr key={child.id} className={child.admissionStatus !== "ADMITTED" ? "bg-[var(--red-soft)]" : undefined}>
-                    <td className="font-semibold">{child.fullName}</td>
-                    <td>
-                      <div>{child.parent?.fullName ?? "-"}</div>
+                  <tr role="row" key={child.id} className={child.admissionStatus !== "ADMITTED" ? "bg-[var(--red-soft)]" : undefined}>
+                    <td role="cell">
+                      <span className="children-directory-label">Ребёнок и родитель</span>
+                      <div className="font-bold leading-6">{child.fullName}</div>
+                      <div className="mt-2 text-[var(--muted)]">Родитель: {child.parent?.fullName ?? "не указан"}</div>
                       {child.parent?.phone ? <div className="text-xs text-[var(--muted)]">{child.parent.phone}</div> : null}
                     </td>
-                    <td>
-                      <div>{child.currentGroup?.name ?? "-"}</div>
+                    <td role="cell">
+                      <span className="children-directory-label">Группа и статус</span>
+                      <div className="font-semibold">{child.currentGroup?.name ?? "Без группы"}</div>
                       {child.groupMemberships?.length ? (
                         <details className="mt-1 text-xs text-[var(--muted)]">
                           <summary className="cursor-pointer">История групп</summary>
@@ -287,19 +286,16 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
                           ) : null}
                         </details>
                       ) : null}
+                      <div className="mt-3 flex flex-wrap gap-2"><StatusBadge status={child.status} /><RoleBadge role={child.admissionStatus} /></div>
+                      <div className="mt-2 text-xs text-[var(--muted)]">Переносы: <strong className="text-[var(--foreground)]">{child.cachedMakeupBalance}</strong></div>
                     </td>
-                    <td>
-                      <StatusBadge status={child.status} />
-                    </td>
-                    <td>
-                      <RoleBadge role={child.admissionStatus} />
-                    </td>
-                    <td className="font-semibold">{child.cachedMakeupBalance}</td>
-                    <td>
+                    <td role="cell">
+                      <span className="children-directory-label">Дни посещения</span>
                       <ChildAttendancePlanForm childId={child.id} hasGroup={Boolean(child.currentGroup)} plans={child.attendancePlans} />
                     </td>
-                    <td className={child.admissionStatus !== "ADMITTED" ? "sticky right-0 z-10 border-l border-[var(--line)] bg-[var(--red-soft)]" : "sticky right-0 z-10 border-l border-[var(--line)] bg-white"}>
-                      <div className="grid gap-2">
+                    <td role="cell">
+                      <span className="children-directory-label">Действия</span>
+                      <div className="children-directory-actions grid min-w-0 gap-2">
                         <ChildArchiveAction childId={child.id} childName={child.fullName} status={child.status} />
                         <ChildTransferForm key={`${child.id}-${child.currentGroup?.id ?? "none"}`} childId={child.id} childName={child.fullName} currentGroupId={child.currentGroup?.id ?? ""} groups={groups} />
                         <LeaveChildPanel childId={child.id} status={child.status} />
@@ -307,7 +303,7 @@ export function DirectoryTables({ branches = [], groups, coaches, childRows, chi
                     </td>
                   </tr>
                 ))}
-                {filteredChildren.length === 0 ? <EmptyTableRow colSpan={8} label="Дети по фильтрам не найдены." /> : null}
+                {filteredChildren.length === 0 ? <EmptyTableRow colSpan={4} label="Дети по фильтрам не найдены." /> : null}
               </tbody>
             </table>
           </div>
