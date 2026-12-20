@@ -634,7 +634,7 @@ export function ChildTransferForm({
       {isOpen
         ? createPortal(
             <div className="fixed inset-0 z-50 grid place-items-center bg-[rgba(22,34,30,0.32)] p-4">
-              <div role="dialog" aria-modal="true" aria-labelledby={`child-transfer-title-${childId}`} className="w-full max-w-lg rounded-lg border border-[var(--line)] bg-white p-5 shadow-[0_18px_44px_rgba(31,37,35,0.22)]">
+              <div role="dialog" aria-modal="true" aria-labelledby={`child-transfer-title-${childId}`} className="w-full min-w-0 max-w-lg rounded-lg border border-[var(--line)] bg-white p-5 shadow-[0_18px_44px_rgba(31,37,35,0.22)] [overflow-wrap:anywhere]">
                 <h3 id={`child-transfer-title-${childId}`} className="text-lg font-extrabold">Перевести ребёнка</h3>
                 <p className="mt-2 text-sm text-[var(--muted)]">{childName}</p>
                 <form className="mt-4 grid gap-4" onSubmit={onSubmit}>
@@ -727,16 +727,18 @@ export function ChildAttendancePlanForm({
   const currentDay = weekdays.find(([value]) => Number(value) === currentPlan?.weekday)?.[1];
 
   return (
-    <form className="grid min-w-[235px] gap-2" onSubmit={onSubmit}>
+    <form className="child-attendance-plan grid w-full min-w-0 gap-2" onSubmit={onSubmit}>
       <span className="text-xs text-[var(--muted)]">Сейчас: {currentDay ? `раз в неделю, ${currentDay}` : "все занятия группы"}</span>
       {nextPlan ? <span className="text-xs text-[var(--muted)]">Изменение с {nextPlan.effectiveFrom}</span> : null}
       <select className="field" aria-label="Дни посещения" value={weekday} onChange={(event) => setWeekday(event.target.value)}>
         <option value="">Все занятия группы</option>
         {weekdays.map(([value, label]) => <option key={value} value={value}>Раз в неделю: {label}</option>)}
       </select>
-      <div className="flex gap-2">
-        <input className="field min-w-0" type="date" aria-label="Применять с даты" value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} required />
-        <Button type="submit" variant="secondary" disabled={isSubmitting}>Сохранить</Button>
+      <div className="child-attendance-plan-fields">
+        <label className="grid min-w-0 gap-1 text-xs text-[var(--muted)]">Применять с даты
+          <input className="field min-w-0 max-w-full" type="date" aria-label="Применять с даты" value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} required />
+        </label>
+        <Button type="submit" variant="secondary" size="sm" className="min-h-11 w-full self-end whitespace-normal" disabled={isSubmitting}>Сохранить</Button>
       </div>
       {message ? <span className="text-xs text-[var(--muted)]" role="status">{message}</span> : null}
     </form>
