@@ -37,8 +37,9 @@ const childSummaryInclude = {
     }
   },
   invoices: {
-    orderBy: [{ dueDate: "asc" as const }, { createdAt: "desc" as const }],
-    take: 3
+    // Load every open invoice: old paid bills must not hide a newer debt.
+    where: { status: { notIn: ["PAID", "CANCELLED"] as InvoiceStatus[] } },
+    orderBy: [{ dueDate: "asc" as const }, { createdAt: "desc" as const }]
   }
 };
 
