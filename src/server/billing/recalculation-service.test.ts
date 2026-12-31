@@ -8,10 +8,11 @@ vi.mock("@/server/audit/audit-service", () => ({ writeAuditLog: vi.fn(async () =
 const date = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const admin: CurrentUser = { id: "admin", schoolId: "school", login: "admin", displayName: "Admin", role: "ADMIN" };
 
-function fixture(input: { previous: number; next: number; appliedCredit?: number; makeup?: number; discount?: boolean; paid?: boolean; cashPaid?: number; attempts?: number; paymentStatuses?: PaymentRecordStatus[]; attemptStatuses?: PaymentAttemptStatus[] }) {
+function fixture(input: { previous: number; next: number; late?: number; pastAttendance?: boolean; appliedCredit?: number; makeup?: number; discount?: boolean; paid?: boolean; cashPaid?: number; attempts?: number; paymentStatuses?: PaymentRecordStatus[]; attemptStatuses?: PaymentAttemptStatus[] }) {
   const unit = input.discount ? 40500 : 45000;
   const applications = input.appliedCredit ? [{ id: "old-application", amountKopeks: input.appliedCredit }] : [];
   const invoice = {
+    paidAt: input.late ? new Date("2026-11-03T18:00:00Z") : null,
     id: "invoice", parentId: "parent", number: "INV", updatedAt: date("2026-11-01"),
     createdAt: date("2026-11-01"), dueDate: date("2026-11-10"),
     amountKopeks: Math.max(0, (input.previous - (input.makeup ?? 0)) * unit - (input.appliedCredit ?? 0)),
@@ -20,14 +21,15 @@ function fixture(input: { previous: number; next: number; appliedCredit?: number
     attempts: (input.attemptStatuses ?? Array.from({ length: input.attempts ?? 0 }, () => input.paid ? "SUCCEEDED" as const : "PENDING" as const)).map((status, i) => ({ id: `attempt-${i}`, status })),
     billingAdjustmentApplications: applications
   };
-  const lessons = Array.from({ length: input.next }, (_, i) => ({ id: `lesson-${i}`, groupId: "group", lessonDate: date(`2026-11-${String(i + 2).padStart(2, "0")}`) }));
+  const lessons = Array.from({ length: input.next }, (_, i) => ({ id: `lesson-${i}`, startTime: "10:00", groupId: "group", lessonDate: date(`2026-11-${String(i + 2).padStart(2, "0")}`) }));
   const subscription = {
     id: "sub", childId: "child", updatedAt: date("2026-11-01"), periodStart: date("2026-11-01"), periodEnd: date("2026-11-30"),
     plannedLessonsCount: input.previous, totalAmountKopeks: input.previous * unit,
     lessonPriceKopeks: unit, baseLessonPriceKopeks: 45000, discountPercent: input.discount ? 10 : 0,
     child: { id: "child", status: "ACTIVE", fullName: "Ребёнок", parentId: "parent", cachedLessonBalance: 20, admissionStatus: "ACTIVE",
       groupMemberships: [{ groupId: "group", startDate: date("2026-11-01"), endDate: null }], attendancePlans: [] },
-    invoices: [invoice], lessonSnapshots: [] as Array<{ lessonId: string; lessonDate: Date }>,
+    balanceTransactions: input.late ? [{ amount: -input.late, reason: "LATE_TRIAL_PAYMENT" }] : [],
+    invoices: [invoice], lessonSnapshots: [] as Array<{ lessonId: string; lessonDate: Date; lesson?: { startTime: string } }>,
     billingAdjustments: [] as Array<{ id: string; amountKopeks: number }>
   };
   const omitUndefined = (data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
@@ -42,13 +44,14 @@ function fixture(input: { previous: number; next: number; appliedCredit?: number
       findFirstOrThrow: async () => subscription,
       update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(subscription, omitUndefined(data))
     },
-    lesson: { findMany: async () => lessons }, attendanceRecord: { findMany: async () => [] }, trialParticipant: { findMany: async () => [] },
+    lesson: { findMany: async () => lessons }, attendanceRecord: { findMany: async () => input.pastAttendance
+      ? [{ lessonId: "lesson-0", status: "PRESENT" }, { lessonId: "lesson-1", status: "PRESENT" }] : [] }, trialParticipant: { findMany: async () => [] },
     lessonBalanceTransaction: { aggregate: async () => ({ _sum: { amount: -(input.makeup ?? 0) } }), create: vi.fn(async () => ({})) },
     invoice: { findUniqueOrThrow: async () => invoice, findMany: async () => [], update: invoiceUpdate },
     billingAdjustment: { create: adjustmentCreate },
     subscriptionLesson: {
       deleteMany: async () => { subscription.lessonSnapshots = []; },
-      createMany: async ({ data }: { data: Array<{ lessonId: string; lessonDate: Date }> }) => { subscription.lessonSnapshots = data; }
+      createMany: async ({ data }: { data: Array<{ lessonId: string; lessonDate: Date }> }) => { subscription.lessonSnapshots = data.map(row => ({ ...row, lesson: { startTime: "10:00" } })); }
     },
     child: { findFirstOrThrow: async () => subscription.child, update: async ({ data }: { data: { cachedLessonBalance: { increment: number } } }) => { subscription.child.cachedLessonBalance += data.cachedLessonBalance.increment; } }
   } as unknown as Prisma.TransactionClient;
@@ -63,6 +66,32 @@ function fixture(input: { previous: number; next: number; appliedCredit?: number
 }
 
 describe("credit preserving invoice recalculation", () => {
+  it("holds paid cancellations for review while another checkout is active or a refund exists", async () => {
+    for (const extra of [{ attemptStatuses: ["PENDING" as const] }, { paymentStatuses: ["REFUNDED" as const] }]) {
+      const f = fixture({ previous: 9, next: 8, cashPaid: 405000, paid: true, ...extra });
+      expect(await getRecalculationPreviewInTransaction(f.tx, admin, "sub")).toMatchObject({ canApply: false, canApplyPaid: false });
+    }
+  });
+
+  it("credits only the newly cancelled lesson after a late trial payment, even with past attendance", async () => {
+    const f = fixture({ previous: 9, next: 8, late: 2, pastAttendance: true, cashPaid: 405000, paid: true });
+    f.subscription.child.cachedLessonBalance = 3;
+    f.subscription.child.groupMemberships[0].startDate = date("2026-11-04");
+    f.subscription.lessonSnapshots = Array.from({ length: 9 }, (_, i) => ({
+      lessonId: `lesson-${i}`, lesson: { startTime: "10:00" }, lessonDate: date(`2026-11-${String(i + 2).padStart(2, "0")}`)
+    }));
+    f.subscription.billingAdjustments.push({ id: "late", amountKopeks: 90000 });
+    const preview = await getRecalculationPreviewInTransaction(f.tx, admin, "sub");
+    expect(preview).toMatchObject({ canApplyPaid: true, additionalCreditKopeks: 45000, nextBalance: 2,
+      previousLessonsCount: 7, nextLessonsCount: 6, removedLessonDates: ["2026-11-10"] });
+    const after = await f.apply();
+    expect(after.additionalCreditKopeks).toBe(0);
+    expect(after.nextBalance).toBe(2);
+    expect(f.invoice.amountKopeks).toBe(405000);
+    expect(f.subscription.billingAdjustments.map(x => x.amountKopeks)).toEqual([90000, 45000]);
+    expect(f.subscription.child.cachedLessonBalance).toBe(2);
+  });
+
   it.each([
     { paymentStatuses: ["CANCELLED"], attemptStatuses: ["CANCELLED"] },
     { paymentStatuses: ["FAILED"], attemptStatuses: ["FAILED"] },

@@ -1,6 +1,7 @@
 import type { LessonChangeReason, LessonStatus } from "@/generated/prisma/enums";
 import type { Prisma } from "@/generated/prisma/client";
 import { writeAuditLog } from "@/server/audit/audit-service";
+import { applyRecalculationInTransaction, getRecalculationPreviewInTransaction } from "@/server/billing/recalculation-service";
 import { ensureMonthlySubscriptionsForGroup } from "@/server/billing/billing-service";
 import { todayInMoscow } from "@/server/children/attendance-plan";
 import type { CurrentUser } from "@/server/auth/current-user";
@@ -506,14 +507,47 @@ export async function moveLesson(currentUser: CurrentUser, lessonId: string, inp
 export async function cancelLesson(currentUser: CurrentUser, lessonId: string, input: CancelLessonInput) {
   assertAdmin(currentUser);
 
+  // A concurrent repeat may hit PostgreSQL serialization failure while waiting
+  // for the lesson lock. Retry the whole transaction against the committed status.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await cancelAndRecalculate(currentUser, lessonId, input);
+    } catch (error) {
+      const conflict = error instanceof Error && ("code" in error && error.code === "P2034" ||
+        error.message.includes("40001") || error.message.includes("could not serialize access"));
+      if (!conflict || attempt >= 2) throw error;
+    }
+  }
+}
+
+async function cancelAndRecalculate(currentUser: CurrentUser, lessonId: string, input: CancelLessonInput) {
   return getPrisma().$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM lessons WHERE id=${lessonId}::uuid AND school_id=${currentUser.schoolId}::uuid FOR UPDATE`;
     const existing = await tx.lesson.findFirstOrThrow({
-      where: {
-        id: lessonId,
-        schoolId: currentUser.schoolId
-      },
-      include: lessonInclude
+      where: { id: lessonId, schoolId: currentUser.schoolId },
+      include: { ...lessonInclude, _count: { select: { attendanceRecords: true, lessonBalanceTransactions: true } } }
     });
+    const billing = { recalculated: 0, creditKopeks: 0, manual: [] as string[] };
+    if (existing.status === "CANCELLED") return { ...serializeLesson(existing), billing };
+    if (existing._count.attendanceRecords || existing._count.lessonBalanceTransactions || existing.status === "ATTENDANCE_COMPLETED") {
+      throw new Error("По занятию уже есть отметки. Оформите исправление в табеле, чтобы учесть списания.");
+    }
+    const subscriptions = await tx.subscription.findMany({
+      where: {
+        schoolId: currentUser.schoolId, periodStart: { lte: existing.lessonDate }, periodEnd: { gte: existing.lessonDate },
+        child: { status: { not: "ARCHIVED" } },
+        OR: [{ lessonSnapshots: { some: { lessonId } } }, { groupId: existing.groupId, lessonSnapshots: { none: {} } }]
+      },
+      select: { id: true, childId: true, plannedLessonsCount: true, _count: { select: { lessonSnapshots: true } } },
+      orderBy: [{ childId: "asc" }, { id: "asc" }]
+    });
+    const reason = `Отмена занятия ${dateToKey(existing.lessonDate)}: ${input.comment}`;
+    const affected = [];
+    for (const sub of subscriptions) {
+      const before = await getRecalculationPreviewInTransaction(tx, currentUser, sub.id);
+      if (!before.nextLessons.some(lesson => lesson.id === lessonId)) continue;
+      affected.push({ sub, before });
+    }
 
     const updated = await tx.lesson.update({
       where: { id: existing.id },
@@ -525,6 +559,37 @@ export async function cancelLesson(currentUser: CurrentUser, lessonId: string, i
       include: lessonInclude
     });
 
+    for (const { sub, before } of affected) {
+      const preview = await getRecalculationPreviewInTransaction(tx, currentUser, sub.id);
+      const expected = before.nextLessons.filter(lesson => lesson.id !== lessonId);
+      const remainingIds = new Set(preview.nextLessons.map(lesson => lesson.id));
+      const isolated = before.previousLessonsCount === before.nextLessonsCount &&
+        (!sub._count.lessonSnapshots || (sub._count.lessonSnapshots === sub.plannedLessonsCount && !before.lessonSnapshotChanged)) &&
+        remainingIds.size === expected.length && expected.every(lesson => remainingIds.has(lesson.id));
+      const safe = isolated && (preview.canApply || preview.canApplyPaid) && preview.invoiceUpdatedAt &&
+        preview.nextLessonsCount === before.nextLessonsCount - 1 && preview.nextTotalKopeks <= preview.previousTotalKopeks;
+      if (!safe) {
+        const warning = isolated ? preview.blockReason ?? "Проверьте оплату." : "Состав абонемента расходится с расписанием.";
+        billing.manual.push(preview.childName);
+        await tx.task.create({ data: {
+          schoolId: currentUser.schoolId, childId: sub.childId, groupId: existing.groupId,
+          type: "BILLING_RECONCILIATION_REQUIRED", priority: "HIGH", assigneeUserId: currentUser.id,
+          relatedEntityType: "LessonCancellation", relatedEntityId: existing.id,
+          title: `Проверить перерасчёт после отмены: ${preview.childName}`,
+          description: `${reason}. ${preview.invoiceNumber ?? preview.periodStart}. ${warning}`
+        } });
+        continue;
+      }
+      await applyRecalculationInTransaction(tx, currentUser, sub.id, {
+        reason, paidDifferenceAction: "CREDIT",
+        expectedLessonIds: expected.map(lesson => lesson.id),
+        expectedSubscriptionUpdatedAt: preview.subscriptionUpdatedAt,
+        expectedInvoiceUpdatedAt: preview.invoiceUpdatedAt!
+      });
+      billing.recalculated++;
+      billing.creditKopeks += preview.additionalCreditKopeks;
+    }
+
     await writeAuditLog(
       {
         schoolId: currentUser.schoolId,
@@ -534,6 +599,7 @@ export async function cancelLesson(currentUser: CurrentUser, lessonId: string, i
         entityId: updated.id,
         oldValue: { status: existing.status },
         newValue: {
+          billing,
           status: updated.status,
           reason: updated.changeReason,
           comment: updated.changeComment
@@ -543,8 +609,8 @@ export async function cancelLesson(currentUser: CurrentUser, lessonId: string, i
       tx
     );
 
-    return serializeLesson(updated);
-  });
+    return { ...serializeLesson(updated), billing };
+  }, { isolationLevel: "Serializable", timeout: 30000 });
 }
 
 export async function substituteLesson(currentUser: CurrentUser, lessonId: string, input: SubstituteLessonInput) {
