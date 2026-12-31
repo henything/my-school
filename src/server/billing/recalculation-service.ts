@@ -4,6 +4,7 @@ import { writeAuditLog } from "@/server/audit/audit-service";
 import { todayInMoscow } from "@/server/children/attendance-plan";
 import { getPrisma } from "@/server/db/prisma";
 import { ADMIN_ROLES, assertRole } from "@/server/rbac/rbac";
+import { lessonStartsAt } from "@/server/trials/test-journey-rules";
 import { admissionStatusAfterLessonBalance } from "./calculations";
 import { applyAvailableCreditsToInvoice } from "./billing-adjustment-service";
 import { calculateCreditAwareRecalculation, calculateRecalculatedAmounts, plannedLessonIdsFromHistory, recalculationBlockReason } from "./recalculation";
@@ -134,7 +135,7 @@ export async function applyRecalculationInTransaction(tx: Prisma.TransactionClie
       entityType: "Subscription",
       entityId: subscriptionId,
       oldValue: {
-        plannedLessonsCount: preview.previousLessonsCount,
+        plannedLessonsCount: preview.originalPlannedLessonsCount,
         totalAmountKopeks: preview.previousTotalKopeks,
         invoiceAmountKopeks: preview.previousInvoiceAmountKopeks
       },
@@ -173,7 +174,8 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
         include: { attempts: { select: { id: true, status: true } }, payments: { select: { id: true, status: true } }, billingAdjustmentApplications: { select: { id: true, amountKopeks: true } } },
         orderBy: { createdAt: "desc" }
       },
-      lessonSnapshots: { select: { lessonId: true, lessonDate: true } },
+      lessonSnapshots: { select: { lessonId: true, lessonDate: true, lesson: { select: { startTime: true } } } },
+      balanceTransactions: { where: { reason: "LATE_TRIAL_PAYMENT", balanceType: "LESSON_BALANCE" }, select: { amount: true } },
       billingAdjustments: { select: { id: true, amountKopeks: true } }
     }
   });
@@ -186,7 +188,7 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
       lessonDate: { gte: subscription.periodStart, lte: subscription.periodEnd },
       status: { not: "CANCELLED" }
     },
-    select: { id: true, groupId: true, lessonDate: true }
+    select: { id: true, groupId: true, lessonDate: true, startTime: true }
   }) : [];
   const attendance = groupIds.length > 0 ? await tx.attendanceRecord.findMany({
     where: {
@@ -212,6 +214,23 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
     attendanceRecords: attendance,
     trialLessonIds
   });
+  const invoice = subscription.invoices.find((item) => item.status !== "CANCELLED") ?? subscription.invoices.find((item) => item.status === "CANCELLED" && item.amountKopeks === 0) ?? null;
+  // Late enrolment already removed these lessons from the balance and issued a credit.
+  // Historical PRESENT marks can reintroduce them even after the membership moved.
+  const lateCount = Math.max(0, -subscription.balanceTransactions.reduce((sum, entry) => sum + entry.amount, 0));
+  const cutoff = lateCount > 0 ? invoice?.paidAt : null;
+  if (cutoff) {
+    for (const lesson of lessons) {
+      if (lessonStartsAt(lesson) <= cutoff) nextIds.delete(lesson.id);
+    }
+  }
+  // Once snapshots are refreshed the excluded lessons are gone, so future
+  // recalculations must not subtract the late-payment balance movement again.
+  const previousSnapshots = cutoff ? subscription.lessonSnapshots.filter(snapshot =>
+    lessonStartsAt({ lessonDate: snapshot.lessonDate, startTime: snapshot.lesson.startTime }) > cutoff
+  ) : subscription.lessonSnapshots;
+  const alreadyDeducted = Math.min(lateCount, subscription.lessonSnapshots.length - previousSnapshots.length);
+  const previousLessonsCount = subscription.plannedLessonsCount - alreadyDeducted;
   const nextLessons = lessons.filter((lesson) => nextIds.has(lesson.id)).map((lesson) => ({ id: lesson.id, groupId: lesson.groupId, date: lesson.lessonDate.toISOString().slice(0, 10) }));
   const nextLessonsCount = nextIds.size;
   const makeupDiscount = await tx.lessonBalanceTransaction.aggregate({
@@ -233,7 +252,6 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
   });
   const nextBaseTotalKopeks = subscription.baseLessonPriceKopeks != null ? subscription.baseLessonPriceKopeks * nextLessonsCount : nextTotalKopeks;
   const nextBaseInvoiceKopeks = nextLessonsCount > 0 ? Math.round(nextBaseTotalKopeks * Math.max(0, nextLessonsCount - appliedMakeupCount) / nextLessonsCount) : 0;
-  const invoice = subscription.invoices.find((item) => item.status !== "CANCELLED") ?? subscription.invoices.find((item) => item.status === "CANCELLED" && item.amountKopeks === 0) ?? null;
   const activeInvoicesCount = subscription.invoices.filter((item) => item.status !== "CANCELLED").length;
   const appliedCreditKopeks = invoice?.billingAdjustmentApplications.reduce((sum, application) => sum + application.amountKopeks, 0) ?? 0;
   const existingAdjustmentsKopeks = subscription.billingAdjustments.reduce((sum, adjustment) => sum + adjustment.amountKopeks, 0);
@@ -254,14 +272,14 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
   const creditSettledWithoutCash = invoice?.status === "PAID" && invoice.amountKopeks === 0 &&
     invoice.paidAmountKopeks === 0 && paymentCount === 0 && attemptCount === 0 && appliedCreditKopeks > 0;
 
-  const delta = nextLessonsCount - subscription.plannedLessonsCount;
+  const delta = nextLessonsCount - previousLessonsCount;
   const nextBalance = subscription.child.cachedLessonBalance + delta;
   const today = todayInMoscow();
   const nextDueDate = invoice && invoice.dueDate < today && (delta !== 0 || invoice.amountKopeks !== nextInvoiceAmountKopeks)
     ? new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 7)).toISOString().slice(0, 10)
     : null;
 
-  const oldIds = new Set(subscription.lessonSnapshots.map((snapshot) => snapshot.lessonId));
+  const oldIds = new Set(previousSnapshots.map((snapshot) => snapshot.lessonId));
   const snapshotComplete = subscription.lessonSnapshots.length === subscription.plannedLessonsCount;
   const lessonSnapshotChanged = oldIds.size !== nextIds.size || [...nextIds].some((id) => !oldIds.has(id));
 
@@ -286,6 +304,7 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
     });
   const paidDifferenceKopeks = additionalCreditKopeks;
   const canApplyPaid = invoice?.status === "PAID" && !creditSettledWithoutCash && paidDifferenceKopeks > 0 &&
+    attemptCount === 0 && !invoice.payments.some(payment => payment.status === "REFUNDED") &&
     activeInvoicesCount === 1 && nextBalance >= -1 &&
     nextTotalKopeks <= subscription.totalAmountKopeks;
   // Paid invoices remain immutable, but equal-price schedule replacements still need fresh attribution.
@@ -305,12 +324,13 @@ async function buildPreview(tx: Prisma.TransactionClient, currentUser: CurrentUs
     admissionStatus: subscription.child.admissionStatus,
     periodStart: subscription.periodStart.toISOString().slice(0, 10),
     periodEnd: subscription.periodEnd.toISOString().slice(0, 10),
-    previousLessonsCount: subscription.plannedLessonsCount,
+    originalPlannedLessonsCount: subscription.plannedLessonsCount,
+    previousLessonsCount,
     nextLessonsCount,
     nextLessons,
-    previousLessonDates: snapshotComplete ? subscription.lessonSnapshots.map((snapshot) => snapshot.lessonDate.toISOString().slice(0, 10)).sort() : null,
+    previousLessonDates: snapshotComplete ? previousSnapshots.map((snapshot) => snapshot.lessonDate.toISOString().slice(0, 10)).sort() : null,
     addedLessonDates: snapshotComplete ? nextLessons.filter((lesson) => !oldIds.has(lesson.id)).map((lesson) => lesson.date).sort() : null,
-    removedLessonDates: snapshotComplete ? subscription.lessonSnapshots.filter((snapshot) => !nextIds.has(snapshot.lessonId)).map((snapshot) => snapshot.lessonDate.toISOString().slice(0, 10)).sort() : null,
+    removedLessonDates: snapshotComplete ? previousSnapshots.filter((snapshot) => !nextIds.has(snapshot.lessonId)).map((snapshot) => snapshot.lessonDate.toISOString().slice(0, 10)).sort() : null,
     previousTotalKopeks: subscription.totalAmountKopeks,
     nextTotalKopeks,
     nextBaseTotalKopeks,

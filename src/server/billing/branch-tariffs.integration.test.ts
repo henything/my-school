@@ -10,6 +10,8 @@ import * as attendancePlan from "@/server/children/attendance-plan";
 import { createBranch } from "@/server/branches/branch-service";
 import { deleteDirectory } from "@/server/directories/lifecycle-service";
 import { monthDate, PricingConflict, TariffNotFound } from "./branch-tariff-rules";
+import { cancelLesson } from "@/server/schedule/lesson-service";
+import { previewAttendanceCorrection, saveAttendanceCorrection } from "@/server/attendance/attendance-correction-workflow";
 import { getRecalculationPreview } from "./recalculation-service";
 
 const year = new Date().getUTCFullYear() + 2;
@@ -50,6 +52,110 @@ describe.skipIf(!process.env.SBP_TEST_DATABASE_URL)("branch tariffs with Postgre
     const preview = await previewSubscription(admin, input);
     return createSubscription(admin, { ...input, pricingToken: preview.pricingToken }, true);
   }
+
+  const cancellation = { reason: "OTHER" as const, comment: "Занятие отменено детским садом" };
+
+  async function lateEnrollment() {
+    const f = await fixture(9);
+    const sub = await createReviewed(f.child.id);
+    const inv = await db().invoice.findFirstOrThrow({ where: { subscriptionId: sub.id } });
+    await db().invoice.update({ where: { id: inv.id }, data: {
+      status: "PAID", paidAmountKopeks: 405000, paidAt: new Date(`${month}-03T07:27:00Z`)
+    } });
+    await db().subscription.update({ where: { id: sub.id }, data: { paymentStatus: "PAID" } });
+    await db().childGroupMembership.updateMany({ where: { childId: f.child.id }, data: { startDate: date(3) } });
+    await db().child.update({ where: { id: f.child.id }, data: { cachedLessonBalance: 3 } });
+    await db().lessonBalanceTransaction.create({ data: {
+      schoolId: admin.schoolId, childId: f.child.id, subscriptionId: sub.id, type: "MANUAL_ADJUSTMENT",
+      balanceType: "LESSON_BALANCE", amount: -2, reason: "LATE_TRIAL_PAYMENT", createdByUserId: admin.id
+    } });
+    await db().billingAdjustment.create({ data: {
+      schoolId: admin.schoolId, childId: f.child.id, parentId: f.parent.id, sourceSubscriptionId: sub.id,
+      sourceInvoiceId: inv.id, kind: "CREDIT", amountKopeks: 90000, reason: "Поздняя оплата", createdByUserId: admin.id
+    } });
+    return { ...f, sub, inv };
+  }
+
+  async function issueNextMonth(f: Awaited<ReturnType<typeof fixture>>) {
+    for (const day of [1, 3, 5, 7]) await db().lesson.create({ data: {
+      schoolId: admin.schoolId, groupId: f.group.id, branchId: f.branch.id, coachId, lessonDate: new Date(Date.UTC(year, 1, day)), startTime: "16:00", endTime: "17:00"
+    } });
+    await ensureMonthlySubscriptionsForGroup(admin, nextMonth, f.group.id);
+    return db().invoice.findFirstOrThrow({ where: { childId: f.child.id, periodStart: new Date(`${nextMonth}-01`) } });
+  }
+
+  it("applies only the new difference when next month has already consumed the first credit", async () => {
+    const f = await lateEnrollment();
+    const next = await issueNextMonth(f);
+    expect(next.amountKopeks).toBe(90000);
+    await cancelLesson(admin, f.lessons[6].id, cancellation);
+    expect(await db().invoice.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({ amountKopeks: 45000 });
+    expect(await db().billingAdjustmentApplication.count({ where: { invoiceId: next.id } })).toBe(2);
+    const second = await cancelLesson(admin, f.lessons[7].id, cancellation);
+    expect(second.billing).toMatchObject({ recalculated: 1, creditKopeks: 45000, manual: [] });
+    expect(await db().invoice.findUniqueOrThrow({ where: { id: next.id } })).toMatchObject({ amountKopeks: 0, status: "PAID" });
+    expect(await db().billingAdjustmentApplication.count({ where: { invoiceId: next.id } })).toBe(3);
+  });
+
+  it("does not grant credit again for a lesson already excluded by late payment", async () => {
+    const f = await lateEnrollment();
+    expect((await cancelLesson(admin, f.lessons[0].id, cancellation)).billing).toMatchObject({ recalculated: 0, creditKopeks: 0, manual: [] });
+    expect(await db().billingAdjustment.count({ where: { sourceSubscriptionId: f.sub.id } })).toBe(1);
+    expect(await db().child.findUniqueOrThrow({ where: { id: f.child.id } })).toMatchObject({ cachedLessonBalance: 3 });
+  });
+
+  it("cancels once, keeps late-payment credit and reduces a future invoice on issue", async () => {
+    const f = await lateEnrollment();
+    const lesson = f.lessons[6];
+    const results = await Promise.all([cancelLesson(admin, lesson.id, cancellation), cancelLesson(admin, lesson.id, cancellation)]);
+    expect(results.map(x => x.billing.creditKopeks).sort()).toEqual([0, 45000]);
+    expect(await db().child.findUniqueOrThrow({ where: { id: f.child.id } })).toMatchObject({ cachedLessonBalance: 2 });
+    expect(await db().subscription.findUniqueOrThrow({ where: { id: f.sub.id } })).toMatchObject({ plannedLessonsCount: 6 });
+    expect(await db().invoice.findUniqueOrThrow({ where: { id: f.inv.id } })).toMatchObject({ amountKopeks: 405000, paidAmountKopeks: 405000, status: "PAID" });
+    const next = await issueNextMonth(f);
+    expect(next.amountKopeks).toBe(45000);
+    expect(await db().billingAdjustmentApplication.count({ where: { invoiceId: next.id } })).toBe(2);
+  });
+
+  it("saves quarantine through attendance preview after late payment and protects recorded lessons", async () => {
+    const f = await lateEnrollment();
+    const lesson = f.lessons[6];
+    const input = { correctionReason: "Отмена занятий", records: [{ childId: f.child.id, status: "ABSENT_QUARANTINE" as const, comment: "Карантин" }] };
+    const preview = await previewAttendanceCorrection(admin, lesson.id, input);
+    expect(preview.changes).toMatchObject([{ canApplyPaid: true, paidDifferenceKopeks: 45000 }]);
+    await saveAttendanceCorrection(admin, lesson.id, input, preview.revision, "CREDIT");
+    expect(await db().billingAdjustment.count({ where: { sourceSubscriptionId: f.sub.id } })).toBe(2);
+    await expect(cancelLesson(admin, lesson.id, cancellation)).rejects.toThrow("табел");
+    expect(await db().child.findUniqueOrThrow({ where: { id: f.child.id } })).toMatchObject({ cachedLessonBalance: 2 });
+  });
+
+  it("reduces an unpaid invoice and skips an unrelated group", async () => {
+    const f = await fixture(), other = await fixture();
+    const sub = await createReviewed(f.child.id), untouched = await createReviewed(other.child.id);
+    const result = await cancelLesson(admin, f.lessons[1].id, cancellation);
+    expect(result.billing).toMatchObject({ recalculated: 1, creditKopeks: 0, manual: [] });
+    expect(await db().invoice.findFirstOrThrow({ where: { subscriptionId: sub.id } })).toMatchObject({ amountKopeks: 90000 });
+    expect(await db().invoice.findFirstOrThrow({ where: { subscriptionId: untouched.id } })).toMatchObject({ amountKopeks: 135000 });
+  });
+
+  it("creates one review task for pending checkout while cancelling for the group", async () => {
+    const f = await fixture();
+    const sub = await createReviewed(f.child.id);
+    const inv = await db().invoice.findFirstOrThrow({ where: { subscriptionId: sub.id } });
+    await db().paymentAttempt.create({ data: { schoolId: admin.schoolId, invoiceId: inv.id, parentId: inv.parentId, provider: "QA", amountKopeks: inv.amountKopeks, status: "PENDING" } });
+    const sibling = await db().child.create({ data: {
+      schoolId: admin.schoolId, parentId: f.parent.id, currentGroupId: f.group.id, fullName: "Второй ученик"
+    } });
+    await db().childGroupMembership.create({ data: { childId: sibling.id, groupId: f.group.id, startDate: date(1) } });
+    const siblingSub = await createReviewed(sibling.id);
+    const result = await cancelLesson(admin, f.lessons[0].id, cancellation);
+    expect(result.billing.manual).toEqual([f.child.fullName]);
+    expect(result.billing.recalculated).toBe(1);
+    expect(await db().invoice.findFirstOrThrow({ where: { subscriptionId: siblingSub.id } })).toMatchObject({ amountKopeks: 90000 });
+    await cancelLesson(admin, f.lessons[0].id, cancellation);
+    expect(await db().task.count({ where: { childId: f.child.id, relatedEntityType: "LessonCancellation" } })).toBe(1);
+    expect(await db().invoice.findUniqueOrThrow({ where: { id: inv.id } })).toEqual(inv);
+  });
 
   it.each([3, 8, 9])("creates reviewed %i-lesson subscription with the selected tariff and immutable snapshot", async count => {
     const f = await fixture(count);

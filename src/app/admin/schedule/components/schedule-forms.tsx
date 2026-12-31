@@ -384,11 +384,13 @@ function CreateLessonForm({ groups, coaches }: { groups: Group[]; coaches: Coach
 }
 
 function LessonActions({ lessons, coaches }: { lessons: Lesson[]; coaches: Coach[] }) {
+  const [cancellationMessage, setCancellationMessage] = useState("");
   return (
     <section className="panel">
       <div className="border-b border-[var(--line)] px-5 py-4">
         <h2 className="text-lg font-bold">Действия с занятиями</h2>
       </div>
+      {cancellationMessage && <p role="status" className="px-5 py-3">{cancellationMessage}</p>}
       <div className="table-shell">
         <table className="data-table min-w-[1180px]">
           <thead>
@@ -415,7 +417,7 @@ function LessonActions({ lessons, coaches }: { lessons: Lesson[]; coaches: Coach
                   <MoveLessonForm lesson={lesson} />
                 </td>
                 <td>
-                  <CancelLessonForm lessonId={lesson.id} />
+                  {lesson.status === "CANCELLED" ? "Отменено" : <CancelLessonForm lessonId={lesson.id} onResult={setCancellationMessage} />}
                 </td>
                 <td>
                   <SubstituteLessonForm lessonId={lesson.id} coaches={coaches} />
@@ -468,22 +470,31 @@ function MoveLessonForm({ lesson }: { lesson: Lesson }) {
   );
 }
 
-function CancelLessonForm({ lessonId }: { lessonId: string }) {
+function CancelLessonForm({ lessonId, onResult }: { lessonId: string; onResult: (message: string) => void }) {
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setIsSubmitting(true);
+    setError("");
+    onResult("");
     const formData = new FormData(event.currentTarget);
-
-    await submitJson(`/api/lessons/${lessonId}/cancel`, {
-      reason: formData.get("reason"),
-      comment: nullable(formData.get("comment"))
-    }).catch(() => undefined);
-
-    setIsSubmitting(false);
-    router.refresh();
+    try {
+      const { lesson } = await submitJson<{ lesson: { billing: { recalculated: number; creditKopeks: number; manual: string[] } } }>(
+        `/api/lessons/${lessonId}/cancel`, { reason: formData.get("reason"), comment: nullable(formData.get("comment")) }
+      );
+      const { recalculated, creditKopeks, manual } = lesson.billing;
+      const credit = creditKopeks ? ` Зачёт на следующие счета: ${(creditKopeks / 100).toLocaleString("ru-RU")} ₽.` : "";
+      const review = manual.length ? ` Созданы задачи для проверки: ${manual.join(", ")}.` : "";
+      onResult(`Занятие отменено. Пересчитано абонементов: ${recalculated}.${credit}${review}`);
+      router.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Обновите расписание и проверьте статус занятия.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -493,6 +504,7 @@ function CancelLessonForm({ lessonId }: { lessonId: string }) {
       <Button type="submit" size="icon" variant="danger" disabled={isSubmitting} title="Отменить">
         {isSubmitting ? <Loader2 aria-hidden="true" className="animate-spin" size={15} /> : <Ban aria-hidden="true" size={15} />}
       </Button>
+      {error && <p role="alert" className="col-span-full text-sm text-[var(--danger-strong)]">{error}</p>}
     </form>
   );
 }
